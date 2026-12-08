@@ -4,8 +4,14 @@ const ALLOWED_DRIVE_FOLDERS = new Set([
   "Empenhos",
   "Empenhos GVA",
   "Notas de Crédito",
+  "Certidoes",
+  "Certidões",
   "REQUISICOES_REFORCO_ANULACAO_2026",
+  "REQUISICOES_REFORCO_ANULACAO_2027",
   "PROCESSOS ESCANEADOS 2026",
+  "PROCESSOS ESCANEADOS 2027",
+  "PROCESSOS MONTADOS 2026",
+  "PROCESSOS MONTADOS 2027",
 ]);
 
 function base64ToUint8Array(b64) {
@@ -16,6 +22,16 @@ function base64ToUint8Array(b64) {
     bytes[i] = bin.charCodeAt(i);
   }
   return bytes;
+}
+
+export function uint8ArrayToBase64(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const CHUNK = 0x8000;
+  let bin = "";
+  for (let i = 0; i < arr.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, arr.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
 }
 
 class MemoryPdfCache {
@@ -50,6 +66,10 @@ export class LocalApiProvider {
   constructor() {
     this.id = "local_api";
     this.label = "Servidor Local (Disco / Drive sincronizado)";
+    this.supportsUploadCertidao = true;
+    this.supportsSaveProcesso = true;
+    this.supportsRebuild = true;
+    this.temRubrica = false;
     this.cache = new MemoryPdfCache(30);
   }
 
@@ -58,7 +78,11 @@ export class LocalApiProvider {
       const res = await fetch("/api/local/status", { cache: "no-store" });
       if (!res.ok) return null;
       const json = await res.json();
-      return json && json.ok ? json : null;
+      if (json && json.ok) {
+        this.temRubrica = Boolean(json.tem_rubrica);
+        return json;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -66,6 +90,7 @@ export class LocalApiProvider {
 
   async loadDatabase(onProgress = () => {}) {
     onProgress("Carregando banco unificado do servidor local...");
+    await this.detect();
     const res = await fetch("/api/local/database", { cache: "no-store" });
     if (!res.ok) {
       let msg = `Falha HTTP ${res.status}`;
@@ -100,6 +125,60 @@ export class LocalApiProvider {
     return result;
   }
 
+  async fetchRubricaPng() {
+    try {
+      const res = await fetch("/api/local/rubrica", { cache: "no-store" });
+      if (!res.ok) return null;
+      return await res.blob();
+    } catch {
+      return null;
+    }
+  }
+
+  async uploadCertidao({ cnpj, razaoSocial, fileName, bytes }) {
+    const res = await fetch("/api/local/certidoes/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cnpj,
+        razao_social: razaoSocial,
+        filename: fileName,
+        data_base64: uint8ArrayToBase64(bytes),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Falha ao enviar certidão (HTTP ${res.status}).`);
+    }
+    return data;
+  }
+
+  async saveProcesso({ fileName, bytes }) {
+    const res = await fetch("/api/local/processo/salvar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: fileName,
+        data_base64: uint8ArrayToBase64(bytes),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Falha ao salvar processo (HTTP ${res.status}).`);
+    }
+    return data;
+  }
+
+  async rebuildDatabase() {
+    const res = await fetch("/api/local/atualizar-base", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Falha ao reindexar base (HTTP ${res.status}).`);
+    }
+    this.cache.clear();
+    return data;
+  }
+
   async refresh(onProgress) {
     this.cache.clear();
     return this.loadDatabase(onProgress);
@@ -113,6 +192,9 @@ export class AppsScriptProvider {
     this.url = String(webAppUrl || "").trim();
     this.token = String(token || "").trim();
     this.fileMap = {};
+    this.supportsUploadCertidao = true;
+    this.supportsSaveProcesso = true;
+    this.supportsRebuild = false;
     this.cache = new MemoryPdfCache(40);
   }
 
@@ -144,6 +226,10 @@ export class AppsScriptProvider {
     onProgress("Autenticando e baixando banco do Google Drive...");
     const res = await this._call({ action: "database", forceRefresh });
     this.fileMap = res.fileMap || {};
+    if (res.capabilities) {
+      this.supportsUploadCertidao = Boolean(res.capabilities.uploadCertidao);
+      this.supportsSaveProcesso = Boolean(res.capabilities.saveProcesso);
+    }
     return {
       database: res.database,
       fileMap: this.fileMap,
@@ -186,6 +272,71 @@ export class AppsScriptProvider {
     return result;
   }
 
+  async uploadCertidao({ cnpj, razaoSocial, fileName, bytes }) {
+    try {
+      const res = await this._call({
+        action: "upload_certidao",
+        cnpj,
+        razaoSocial,
+        fileName,
+        dataBase64: uint8ArrayToBase64(bytes),
+      });
+      if (res.relativePath && res.fileId) {
+        this.fileMap[res.relativePath] = { id: res.fileId, size: res.size || bytes.length };
+      }
+      return {
+        ok: true,
+        already_exists: Boolean(res.alreadyExists),
+        certidao: {
+          cnpj,
+          razao_social: razaoSocial,
+          tipo_codigo: "certidao_pdf",
+          tipo_rotulo: "Certidão Enviada (Drive)",
+          data_emissao_iso: "",
+          data_emissao: "",
+          situacao: "VERIFICAR",
+          alertas: [],
+          caminho_relativo: res.relativePath,
+          nome_arquivo: res.name || fileName,
+          tamanho_bytes: res.size || bytes.length,
+        },
+      };
+    } catch (err) {
+      if (String(err?.message || "").includes("Ação desconhecida")) {
+        throw new Error(
+          "A implantação atual do Code.gs no Google Apps Script ainda não tem 'upload_certidao'. Atualize e reimplante google-apps-script/Code.gs."
+        );
+      }
+      throw err;
+    }
+  }
+
+  async saveProcesso({ fileName, bytes }) {
+    try {
+      const res = await this._call({
+        action: "save_processo",
+        fileName,
+        dataBase64: uint8ArrayToBase64(bytes),
+      });
+      if (res.relativePath && res.fileId) {
+        this.fileMap[res.relativePath] = { id: res.fileId, size: res.size || bytes.length };
+      }
+      return {
+        ok: true,
+        caminho_relativo: res.relativePath,
+        nome_arquivo: res.name || fileName,
+        tamanho_bytes: res.size || bytes.length,
+      };
+    } catch (err) {
+      if (String(err?.message || "").includes("Ação desconhecida")) {
+        throw new Error(
+          "A implantação atual do Code.gs ainda não tem 'save_processo'. Atualize e reimplante google-apps-script/Code.gs."
+        );
+      }
+      throw err;
+    }
+  }
+
   async refresh(onProgress) {
     this.cache.clear();
     return this.loadDatabase(onProgress, true);
@@ -218,6 +369,9 @@ export class GoogleOAuthDriveProvider {
     this.accessToken = "";
     this.tokenExpiry = 0;
     this.fileMap = {};
+    this.supportsUploadCertidao = false;
+    this.supportsSaveProcesso = false;
+    this.supportsRebuild = false;
     this.cache = new MemoryPdfCache(40);
   }
 
@@ -364,6 +518,9 @@ export class LocalFolderProvider {
     this.id = "local_folder";
     this.label = "Pasta Local (Acervo no PC)";
     this.rootHandle = null;
+    this.supportsUploadCertidao = false;
+    this.supportsSaveProcesso = false;
+    this.supportsRebuild = false;
     this.cache = new MemoryPdfCache(30);
   }
 
@@ -377,16 +534,17 @@ export class LocalFolderProvider {
     try {
       await handle.getFileHandle("banco_consulta_bcms.json");
     } catch {
-      // Caso o usuário tenha escolhido a pasta pai REPO, tenta descer em Acervo-Empenhos-BCMS-2026
-      try {
-        const sub = await handle.getDirectoryHandle("Acervo-Empenhos-BCMS-2026");
-        await sub.getFileHandle("banco_consulta_bcms.json");
-        handle = sub;
-      } catch {
-        throw new Error(
-          "O arquivo banco_consulta_bcms.json não foi encontrado nesta pasta. Selecione Acervo-Empenhos-BCMS-2026."
-        );
+      for (const cand of ["Acervo-Empenhos-BCMS-2026", "Acervo-Empenhos-BCMS-2027"]) {
+        try {
+          const sub = await handle.getDirectoryHandle(cand);
+          await sub.getFileHandle("banco_consulta_bcms.json");
+          handle = sub;
+          return handle;
+        } catch {}
       }
+      throw new Error(
+        "O arquivo banco_consulta_bcms.json não foi encontrado nesta pasta. Selecione Acervo-Empenhos-BCMS-2026 (ou 2027)."
+      );
     }
     this.rootHandle = handle;
     return handle;

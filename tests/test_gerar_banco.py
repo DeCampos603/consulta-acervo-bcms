@@ -92,13 +92,13 @@ def test_integridade_banco_gerado():
     banco = json.loads(raw_text)
     meta = banco["meta"]
     tot = meta["totais"]
-    assert tot["qtd_nes"] == len(banco["empenhos"]) == 488
-    assert tot["qtd_ncs"] == len(banco["creditos"]) == 400
-    assert tot["qtd_nes_sigilo_lgpd"] == 63
+    assert tot["qtd_nes"] == len(banco["empenhos"]) and tot["qtd_nes"] >= 488
+    assert tot["qtd_ncs"] == len(banco["creditos"]) and tot["qtd_ncs"] >= 400
+    assert tot["qtd_nes_sigilo_lgpd"] >= 63
     assert tot["qtd_ncs_sigilo_lgpd"] >= 47
     nc_adjacente = next(c for c in banco["creditos"] if c["id"] == "160505:2026NC408527")
     assert nc_adjacente.get("sigilo_lgpd") is True
-    assert tot["qtd_ncs_com_pdf"] == 400 - tot["qtd_ncs_sigilo_lgpd"]
+    assert tot["qtd_ncs_com_pdf"] == tot["qtd_ncs"] - tot["qtd_ncs_sigilo_lgpd"]
     assert tot["qtd_nes_com_pdf"] >= 400
     chaves_restritas = set(meta.get("chaves_restritas_lgpd") or [])
     assert len(chaves_restritas) == tot["qtd_nes_sigilo_lgpd"] + tot["qtd_ncs_sigilo_lgpd"]

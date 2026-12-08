@@ -1,0 +1,278 @@
+# -*- coding: utf-8 -*-
+"""Testes do Montador de Processos, TG, Certidões, Data do OD e Endpoints Locais."""
+
+from __future__ import annotations
+
+import base64
+import json
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import openpyxl
+import pymupdf
+import pytest
+
+PROJETO = Path(__file__).resolve().parent.parent
+SCRIPTS = PROJETO / "scripts"
+ACERVO_2026 = PROJETO.parent / "Acervo-Empenhos-BCMS-2026"
+REQ_PROJETO = PROJETO.parent / "Requisicoes-Empenho-BCMS"
+
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+if str(REQ_PROJETO) not in sys.path:
+    sys.path.insert(0, str(REQ_PROJETO))
+
+import gerar_banco_consulta as gbc  # noqa: E402
+import montador_processo as mp  # noqa: E402
+import servidor_local as srv  # noqa: E402
+
+
+def _pdf_simples(texto: str, paginas: int = 1) -> bytes:
+    doc = pymupdf.open()
+    for i in range(paginas):
+        pg = doc.new_page(width=595, height=842)
+        pg.insert_text((72, 100), f"{texto} - pag {i + 1}")
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def test_parsers_diex_e_data_requisicao():
+    info = gbc.extrair_requisicao_info(
+        "339039 05 CONTRATACAO DE SV DE MNT PREDIAL CONFORME DIEX 115 CIA MNT 23 OUT 26 PREGAO UGP 90002/2026 160301 2026NC417912",
+        ug="160329",
+    )
+    assert info["diex_numero"] == "115"
+    assert info["data_requisicao_iso"] == "2026-10-23"
+    assert info["data_requisicao_br"] == "23/10/2026"
+    assert info["diex_chave"] == "160329|DIEX:115|CIAMNT"
+    assert "CONTRATACAO DE SV DE MNT PREDIAL" in info["objeto_sugerido"]
+
+    info2 = gbc.extrair_requisicao_info(
+        "339030 - 04 - AQS CONFORME DIEX REQUISITORIO Nº 12 - APROV/CCAP/CMDO DE 23/02/2026 - 2026NC401536",
+        ug="160329",
+    )
+    assert info2["diex_numero"] == "12"
+    assert info2["data_requisicao_iso"] == "2026-02-23"
+
+
+def test_certidoes_avaliacao_data_exata_e_divergente():
+    certs = [
+        {
+            "tipo_codigo": "consultarSituacaoFornecedor",
+            "tipo_rotulo": "SICAF - Situação",
+            "data_emissao_iso": "2026-12-01",
+            "data_emissao": "01/12/2026",
+            "situacao": "REGULAR",
+            "alertas": [],
+        },
+        {
+            "tipo_codigo": "ConsultaConsolidada",
+            "tipo_rotulo": "TCU - Consulta consolidada",
+            "data_emissao_iso": "2026-12-01",
+            "data_emissao": "01/12/2026",
+            "situacao": "REGULAR",
+            "alertas": [],
+        },
+    ]
+    res_ok, _ = gbc.avaliar_certidoes_para_ne(certs, "2026-12-01")
+    assert res_ok["status"] == "CONFORME_DATA_EXATA"
+    assert res_ok["qtd_data_exata"] == 2
+
+    res_div, _ = gbc.avaliar_certidoes_para_ne(certs, "2026-12-03")
+    assert res_div["status"] == "DATA_DIVERGENTE"
+    assert res_div["menor_delta_dias"] == -2
+
+    certs_irreg = certs + [
+        {
+            "tipo_codigo": "CertidaoCNJ",
+            "tipo_rotulo": "CNJ - Improbidade",
+            "data_emissao_iso": "2026-12-01",
+            "data_emissao": "01/12/2026",
+            "situacao": "IRREGULAR",
+            "alertas": ["CNJ Improbidade: CONSTA registro"],
+        }
+    ]
+    res_bad, _ = gbc.avaliar_certidoes_para_ne(certs_irreg, "2026-12-01")
+    assert res_bad["status"] == "IRREGULAR"
+
+
+def test_montador_processo_capa_termos_indice_e_carimbo():
+    assert mp.data_por_extenso_abertura("2026-10-01") == "Ao primeiro dia do mês de outubro de 2026"
+    assert mp.data_por_extenso_abertura("2026-10-23") == "Aos vinte e três dias do mês de outubro de 2026"
+    assert mp.formatar_codigo_capa("160329", [330, 331]) == "NE 330 331 (160329)"
+
+    capa = mp.gerar_capa_pdf("160329", [330, 331], "CONTRATAÇÃO DE MANUTENÇÃO PREDIAL")
+    abert = mp.gerar_termo_abertura_pdf("2026-10-23")
+    enc = mp.gerar_termo_encerramento_pdf("2026-11-05")
+    cert = _pdf_simples("CERTIDAO SICAF", paginas=2)
+    ne_pdf = _pdf_simples("NOTA DE EMPENHO 330", paginas=2)
+
+    # Sem carimbo
+    res_sem = mp.montar_processo_completo(
+        capa_bytes=capa,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", abert),
+            mp.PecaMontagem("Certidões", cert),
+            mp.PecaMontagem("Notas de Empenho", ne_pdf),
+            mp.PecaMontagem("Termo de Encerramento", enc),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=False,
+    )
+    # 1 capa + 1 indice + (1 abertura + 2 cert + 2 ne + 1 encerramento) = 8 páginas, 6 folhas numeradas
+    assert res_sem["total_paginas"] == 8
+    assert res_sem["total_folhas"] == 6
+    assert res_sem["indice"] == [
+        {"ordem": 1, "documento": "Termo de Abertura", "paginas": "01"},
+        {"ordem": 2, "documento": "Certidões", "paginas": "02–03"},
+        {"ordem": 3, "documento": "Notas de Empenho", "paginas": "04–05"},
+        {"ordem": 4, "documento": "Termo de Encerramento", "paginas": "06"},
+    ]
+
+    # Com carimbo
+    res_com = mp.montar_processo_completo(
+        capa_bytes=capa,
+        pecas=[mp.PecaMontagem("Termo de Abertura", abert), mp.PecaMontagem("Notas de Empenho", ne_pdf)],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+    )
+    doc = pymupdf.open(stream=res_com["pdf_bytes"], filetype="pdf")
+    assert len(doc) == 5  # Capa + Índice + 1 + 2
+    assert "CAPA DE PROCESSO" in doc[0].get_text().replace("\xa0", " ")
+    assert "ÍNDICE" in doc[1].get_text().replace("\xa0", " ")
+    assert len(doc[2].get_images()) >= 1  # Carimbo inserido na Fl. 01
+    doc.close()
+
+
+def test_leitor_ne_real_data_assinatura_od():
+    emp_dir = ACERVO_2026 / "Empenhos" / "160329"
+    pdfs = sorted(emp_dir.glob("*.pdf"))
+    if not pdfs:
+        pytest.skip("Sem PDFs reais em Empenhos/160329")
+    from app.leitor_ne import ler_ne
+    r = ler_ne(pdfs[-1])
+    assert r.get("ordenador")
+    assert r.get("data_assinatura_od")
+
+
+def test_tg_xlsx_pendente_sem_pdf(tmp_path: Path):
+    # Monta pasta de acervo sintética com EMPENHO.xlsx contendo NE PENDENTE sem PDF
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for _ in range(5):
+        ws.append([])
+    ws.append([
+        "160329", "BCMS", "23/10/2026", "COMPRASNET", "160329000012026NE000330",
+        "21219926000142", "CONSTRUTORA TESTE LTDA", 5000.0, "339039", "SERVICOS",
+        "I3DAFUNADOM", "ADM", 1, "Item 1", 2026, 5000.0, 5000.0, "INCLUSAO",
+        5, "GLOBAL", "339039 05 SERVICO CONFORME DIEX 115 CIA MNT 23 OUT 26 2026NC417912",
+        "NA", "PENDENTE",
+    ])
+    wb.save(tmp_path / "EMPENHO.xlsx")
+    req_d = tmp_path / "req_dados"
+    req_d.mkdir()
+    banco = gbc.gerar_banco(
+        acervo_dir=tmp_path,
+        req_dados_dir=req_d,
+        dash_json_path=tmp_path / "dash_missing.json",
+        saida_path=tmp_path / "banco.json",
+        copiar_ncs=False,
+        copiar_certidoes=False,
+        exercicio=2026,
+        usar_tg_online=False,
+    )
+    assert len(banco["empenhos"]) == 1
+    ne = banco["empenhos"][0]
+    assert ne["status_assinatura"] == "PENDENTE_ASSINATURA"
+    assert ne["diex_numero"] == "115"
+    assert ne["data_requisicao_iso"] == "2026-10-23"
+    assert ne["valor_atual_c"] == 500000
+
+
+def test_servidor_local_upload_certidao_e_salvar_processo(tmp_path: Path):
+    acervo = tmp_path / "Acervo-Empenhos-BCMS-2026"
+    acervo.mkdir()
+    (acervo / "banco_consulta_bcms.json").write_text(
+        json.dumps({"meta": {"chaves_restritas_lgpd": []}, "empenhos": [], "creditos": []}),
+        encoding="utf-8",
+    )
+    pdf_bytes = _pdf_simples("Situação do Fornecedor: Credenciado CNPJ 12.345.678/0001-95 Emitido em: 01/12/2026")
+    b64 = base64.b64encode(pdf_bytes).decode("ascii")
+
+    server = srv.criar_servidor(host="127.0.0.1", port=0, acervo_dir=acervo)
+    port = server.server_address[1]
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        # 1. Upload certidão
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/local/certidoes/upload",
+            data=json.dumps({
+                "cnpj": "12345678000195",
+                "razao_social": "EMPRESA TESTE LTDA",
+                "filename": "consultarSituacaoFornecedor_12345678000195_2026-12-01.pdf",
+                "data_base64": b64,
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with opener.open(req, timeout=10) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        assert res["ok"] is True
+        assert (acervo / res["certidao"]["caminho_relativo"]).is_file()
+
+        # 2. Acesso via /api/local/pdf deve funcionar
+        rel_q = urllib.parse.quote(res["certidao"]["caminho_relativo"])
+        with opener.open(f"http://127.0.0.1:{port}/api/local/pdf?path={rel_q}", timeout=10) as resp_pdf:
+            assert resp_pdf.read().startswith(b"%PDF-")
+
+        # 3. Salvar processo montado (duas vezes -> não sobrescreve)
+        for idx_save in (1, 2):
+            req_p = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/local/processo/salvar",
+                data=json.dumps({
+                    "filename": "NE_330 (160) - 2026_COMPLETO.pdf",
+                    "data_base64": b64,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req_p, timeout=10) as resp_p:
+                res_p = json.loads(resp_p.read().decode("utf-8"))
+            assert res_p["ok"] is True
+            if idx_save == 2:
+                assert "_v2.pdf" in res_p["nome_arquivo"]
+
+        # 4. Arquivo sem %PDF- deve dar 400
+        req_not_pdf = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/local/processo/salvar",
+            data=json.dumps({"filename": "hack.pdf", "data_base64": base64.b64encode(b"NOTPDF").decode("ascii")}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            opener.open(req_not_pdf, timeout=10)
+        assert exc.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sincronizar_ncs_filtra_por_exercicio(tmp_path: Path):
+    req_d = tmp_path / "req_dados"
+    (req_d / "nc" / "160329").mkdir(parents=True)
+    (req_d / "nc" / "160329" / "NC_160073_2026NC000001_v000_20260101000000.pdf").write_bytes(b"%PDF-1.4")
+    (req_d / "nc" / "160329" / "NC_160073_2027NC000001_v000_20270101000000.pdf").write_bytes(b"%PDF-1.4")
+    acervo27 = tmp_path / "Acervo-Empenhos-BCMS-2027"
+    acervo27.mkdir()
+
+    cop = gbc.sincronizar_ncs_faltantes(acervo27, req_d, exercicio=2027)
+    assert cop == 1
+    assert not (acervo27 / "Notas de Crédito" / "160329" / "NC_160073_2026NC000001_v000_20260101000000.pdf").exists()
+    assert (acervo27 / "Notas de Crédito" / "160329" / "NC_160073_2027NC000001_v000_20270101000000.pdf").is_file()

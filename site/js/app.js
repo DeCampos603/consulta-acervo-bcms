@@ -18,6 +18,16 @@ import {
 } from "./drive-providers.js";
 import { applyFilters, buildSearchIndex, createDefaultFilters } from "./search-engine.js";
 import { buildZipBlob } from "./zip-writer.js";
+import {
+  dataPorExtensoAbertura,
+  formatarCodigoCapa,
+  gerarCapaPdf,
+  gerarIndicePdf,
+  gerarTermoAberturaPdf,
+  gerarTermoEncerramentoPdf,
+  montarProcessoPdf,
+  validarCronologiaDatas,
+} from "./process-builder.js";
 
 const STORAGE_KEYS = {
   theme: "bcms_consulta_theme",
@@ -26,6 +36,9 @@ const STORAGE_KEYS = {
   appsTokenSession: "bcms_apps_token_session",
   oauthClient: "bcms_oauth_client",
   oauthFolder: "bcms_oauth_folder",
+  procSignatario: "bcms_proc_signatario",
+  procCarimbo: "bcms_proc_carimbo_ativo",
+  procDraftSession: "bcms_proc_draft_v1",
 };
 
 const state = {
@@ -45,6 +58,24 @@ const state = {
   currentObjectUrl: "",
   toastTimer: null,
   lastTriggerEl: null,
+  brasaoBytes: null,
+  rubricaImg: null,
+  proc: {
+    stage: "etapa1", // etapa1 | etapa2
+    carimboAtivo: false,
+    neIds: [],
+    dataRequisicaoIso: "",
+    dataAssinaturaOdIso: "",
+    objeto: "",
+    fundamento: "Fundamentada na Lei 14.133/2021.",
+    sigNome: "RAPHAEL MARTINS DE ARAUJO PAES",
+    sigPosto: "Cap",
+    sigCargo: "Presidente da Comissão Permanente de Licitações",
+    pecas: [], // { uid, key, rotulo, origem: "gerado"|"acervo"|"local", doc?, bytes?, nomeArquivo?, include, meta? }
+    outputBytes: null,
+    outputFilename: "",
+    outputUrl: "",
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -106,6 +137,10 @@ function setConnectedUI(connected, statusLabel = "") {
     "hidden",
     !(connected && state.provider?.id === "apps_script")
   );
+  $("btn-rebuild-local").classList.toggle(
+    "hidden",
+    !(connected && state.provider?.supportsRebuild)
+  );
   $("btn-refresh").classList.toggle("hidden", !connected);
   $("btn-disconnect").classList.toggle("hidden", !connected);
   const pill = $("conn-status-pill");
@@ -150,12 +185,17 @@ function applyLoadedDatabase(database, statusLabel) {
   state.filters = createDefaultFilters();
   state.page = 1;
 
+  const ex = database?.meta?.exercicio || 2026;
+  const brandTitle = $("brand-title");
+  if (brandTitle) brandTitle.textContent = `Acervo Digital SIAFI · BCMS ${ex}`;
+  document.title = `Acervo Digital SIAFI — Consulta de Empenhos e Créditos · BCMS ${ex}`;
+
   populateFacetControls(database.filtros || {});
   syncControlsFromFilters();
   setConnectedUI(true, statusLabel);
   recomputeAndRender();
   showToast(
-    `Base carregada: ${database.empenhos.length} NEs e ${database.creditos.length} NCs prontas para consulta.`
+    `Base ${ex} carregada: ${database.empenhos.length} NEs e ${database.creditos.length} NCs prontas para consulta.`
   );
 }
 
@@ -491,9 +531,45 @@ function getVisiblePageItems() {
 }
 
 function updateSelectedUI() {
-  const n = state.selectedIds.size;
-  $("selected-count-badge").textContent = `(${n})`;
-  $("btn-download-zip").disabled = n === 0;
+  const selectedItems = Array.from(state.selectedIds)
+    .map((id) => findItemById(id))
+    .filter(Boolean);
+  const withDocsCount = selectedItems.filter((it) => !it.sigilo_lgpd && it.documentos?.length).length;
+  const selectedNesCount = selectedItems.filter((it) => it._kind === "NE" && !it.sigilo_lgpd).length;
+
+  $("selected-count-badge").textContent = `(${withDocsCount})`;
+  $("btn-download-zip").disabled = withDocsCount === 0;
+  $("selected-ne-badge").textContent = `(${selectedNesCount})`;
+  $("btn-montar-processo").disabled = selectedNesCount === 0;
+}
+
+function certBadgeForNe(ne) {
+  if (!ne || ne.sigilo_lgpd || ne.favorecido_tipo !== "CNPJ") return "";
+  const st = ne.certidoes_resumo?.status;
+  if (st === "CONFORME_DATA_EXATA") {
+    return '<span class="badge badge-ok" title="Certidões completas na mesma data de emissão da NE">Cert. OK</span>';
+  }
+  if (st === "IRREGULAR") {
+    return '<span class="badge badge-danger" title="Certidão irregular ou vencida no SICAF">Cert. Irregular</span>';
+  }
+  if (st === "INCOMPLETA") {
+    return `<span class="badge badge-warn" title="${escapeHtml(ne.certidoes_resumo?.status_rotulo || "")}">Cert. Incompleta</span>`;
+  }
+  if (st === "DATA_DIVERGENTE") {
+    return `<span class="badge badge-warn" title="${escapeHtml(ne.certidoes_resumo?.status_rotulo || "")}">Cert. Data ≠</span>`;
+  }
+  return '<span class="badge badge-neutral" title="Sem certidões anexadas para este CNPJ">Sem Cert.</span>';
+}
+
+function assinaturaBadgeForNe(ne) {
+  if (!ne || ne.sigilo_lgpd) return "";
+  if (ne.status_assinatura === "PENDENTE_ASSINATURA") {
+    return '<span class="badge badge-warn" title="Emitida no Tesouro Gerencial e ainda pendente de assinatura pelo OD">Aguardando OD</span>';
+  }
+  if (ne.status_assinatura === "ASSINADA_SEM_PDF") {
+    return '<span class="badge badge-warn" title="Consta assinada no TG, mas o PDF ainda não foi baixado para Empenhos/">Assinada (s/ PDF)</span>';
+  }
+  return "";
 }
 
 function renderResults() {
@@ -511,9 +587,9 @@ function renderResults() {
   mobileWrap.innerHTML = "";
   $("empty-state").classList.toggle("hidden", total > 0);
 
-  const visibleWithDocs = slice.filter((it) => it.documentos && it.documentos.length > 0);
+  const visibleSelectable = slice.filter((it) => !it.sigilo_lgpd);
   const allVisibleSelected =
-    visibleWithDocs.length > 0 && visibleWithDocs.every((it) => state.selectedIds.has(it.id));
+    visibleSelectable.length > 0 && visibleSelectable.every((it) => state.selectedIds.has(it.id));
   $("chk-select-all").checked = allVisibleSelected;
 
   for (const item of slice) {
@@ -543,8 +619,8 @@ function renderResults() {
 
     const linkText = isNE
       ? item.nc_vinculada
-        ? `NC: ${item.nc_vinculada}`
-        : "Sem NC citada"
+        ? `NC: ${item.nc_vinculada}${item.diex_label ? " · " + item.diex_label : ""}`
+        : item.diex_label || "Sem NC citada"
       : `${(item.nes_vinculadas || []).length} NE(s) vinculada(s)`;
     const statusText = isNE
       ? item.situacao_rotulo
@@ -556,18 +632,21 @@ function renderResults() {
       ? "PDF restrito (LGPD)"
       : isNE
       ? item.tem_processo
-        ? "c/ Processo Escaneado"
+        ? "c/ Processo"
         : item.tem_requisicao
         ? "c/ Requisição"
+        : item.status_assinatura === "PENDENTE_ASSINATURA"
+        ? "Etapa 1 (TG)"
         : ""
       : `Disp.: ${formatBRL(item.valor_disponivel_c)}`;
     const lgpdBadgeHtml = isLgpd ? ` <span class="badge badge-warn">Sigilo LGPD</span>` : "";
+    const extraBadgesHtml = isNE && !isLgpd ? `${assinaturaBadgeForNe(item)}${certBadgeForNe(item)}` : "";
 
     tr.innerHTML = `
       <td>
         <input class="row-check" type="checkbox" data-check-id="${escapeHtml(item.id)}" ${
           state.selectedIds.has(item.id) ? "checked" : ""
-        } ${hasDocs ? "" : "disabled"} aria-label="Selecionar ${escapeHtml(item.chave)} para download em lote">
+        } ${isLgpd ? "disabled" : ""} aria-label="Selecionar ${escapeHtml(item.chave)}">
       </td>
       <td>
         <span class="badge ${isNE ? "badge-ne" : "badge-nc"}">${isNE ? "NE" : "NC"}</span>
@@ -587,7 +666,9 @@ function renderResults() {
         <span class="cell-sub">${escapeHtml(classSub)}</span>
       </td>
       <td>
-        <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>${lgpdBadgeHtml}
+        <div class="badges-inline">
+          <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>${lgpdBadgeHtml}${extraBadgesHtml}
+        </div>
         <span class="cell-sub mono">${escapeHtml(linkText)}</span>
       </td>
       <td class="cell-val">
@@ -624,10 +705,11 @@ function renderResults() {
       <div><strong>${escapeHtml(entityName)}</strong></div>
       <div class="m-card-meta">
         <span>${escapeHtml(classMain)}</span>
-        <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>${lgpdBadgeHtml}
+        <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>${lgpdBadgeHtml}${extraBadgesHtml}
       </div>
       <div class="m-card-actions">
         <button type="button" class="btn btn-sm btn-primary" data-open-id="${escapeHtml(item.id)}">Detalhes &amp; PDF</button>
+        ${isNE && !isLgpd ? `<button type="button" class="btn btn-sm" data-proc-id="${escapeHtml(item.id)}">Montar Processo</button>` : ""}
         <button type="button" class="btn btn-sm btn-emerald" data-dl-id="${escapeHtml(item.id)}" ${hasDocs ? "" : "disabled"}>Baixar PDF</button>
       </div>
     `;
@@ -924,18 +1006,91 @@ function renderModalDetails(item) {
       </div>`
       : "";
 
+    const siblings = (item.nes_mesma_requisicao || []).filter((id) => id !== item.id);
+    const certRes = item.certidoes_resumo || {};
+    const certsList = item.certidoes || [];
+    const certSectionHtml = !isLgpd && item.favorecido_tipo === "CNPJ"
+      ? `
+      <div class="detail-section">
+        <div class="section-head-inline">
+          <h3>Certidões do Fornecedor (Data da NE: ${escapeHtml(item.data_emissao || "—")})</h3>
+          ${certBadgeForNe(item)}
+        </div>
+        <div style="font-size:var(--fs-xs);color:var(--text-secondary);">
+          ${escapeHtml(certRes.status_rotulo || "Sem certidões")} · ${certsList.length} arquivo(s) localizado(s) para o CNPJ.
+          ${(certRes.alertas || []).length ? `<div style="color:var(--accent-rose-text);margin-top:4px;">Alertas: ${escapeHtml(certRes.alertas.join(" | "))}</div>` : ""}
+        </div>
+        ${
+          certsList.length
+            ? `<div style="display:flex;flex-direction:column;gap:4px;">
+                ${certsList
+                  .slice(0, 8)
+                  .map(
+                    (c) => `
+                  <div class="proc-cert-row">
+                    <span><strong>${escapeHtml(c.tipo_rotulo)}</strong> · ${escapeHtml(c.data_emissao || "—")} ${
+                      c.mesma_data_emissao
+                        ? '<span class="badge badge-ok">Data exata</span>'
+                        : c.delta_dias !== null && c.delta_dias !== undefined
+                        ? `<span class="badge badge-warn">${c.delta_dias > 0 ? "+" : ""}${c.delta_dias}d</span>`
+                        : ""
+                    }</span>
+                    <span class="mono" style="color:var(--text-muted);">${escapeHtml(c.situacao || "VERIFICAR")}</span>
+                  </div>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        <div class="proc-upload-bar">
+          <label class="btn btn-sm" for="input-modal-upload-cert" style="cursor:pointer;">
+            + Anexar Certidões deste Fornecedor (PDF)
+          </label>
+          <input id="input-modal-upload-cert" type="file" accept="application/pdf" multiple class="sr-only">
+          <span class="hint">${state.provider?.supportsUploadCertidao ? "Salva direto na pasta Certidoes/ do Acervo." : "Disponível para montagem imediata ou via Servidor Local / Apps Script."}</span>
+        </div>
+      </div>`
+      : "";
+
+    const diexBoxHtml = !isLgpd
+      ? `
+      <div class="diex-suggestion-box">
+        <div>
+          <strong style="font-size:var(--fs-sm);">Montagem de Processo (Etapa 1 / Completo)</strong>
+          <div style="font-size:var(--fs-xs);color:var(--text-secondary);">
+            ${escapeHtml(item.status_assinatura_rotulo || "")}
+            ${item.data_requisicao_br ? ` · Req.: ${escapeHtml(item.data_requisicao_br)}` : ""}
+            ${item.data_assinatura_od ? ` · Assin. OD: ${escapeHtml(item.data_assinatura_od)}` : ""}
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-primary" data-proc-id="${escapeHtml(item.id)}">Montar Processo desta NE</button>
+          ${
+            siblings.length
+              ? `<button type="button" class="btn btn-sm btn-emerald" data-proc-group="${escapeHtml(item.id)}">Montar Processo do DIEx (${siblings.length + 1} NEs)</button>`
+              : ""
+          }
+        </div>
+      </div>`
+      : "";
+
     pane.innerHTML = `
+      ${diexBoxHtml}
       <div class="detail-section">
         <h3>Identificação e Favorecido</h3>
         <div class="kv-grid">
           <div class="kv-item"><span>Unidade Emitente</span><strong class="mono">${escapeHtml(item.ug_rotulo)}</strong></div>
           <div class="kv-item"><span>Emissão / Versão</span><strong class="mono">${escapeHtml(item.data_emissao || "—")} · v${escapeHtml(item.versao)}</strong></div>
+          <div class="kv-item"><span>Assinatura pelo OD</span><strong class="mono">${escapeHtml(isLgpd ? "Oculto (LGPD)" : item.assinatura_od_data_hora || item.data_assinatura_od || item.status_assinatura_rotulo || "—")}</strong></div>
           <div class="kv-item"><span>Tipo de Empenho</span><strong>${escapeHtml(item.tipo_empenho || "—")}</strong></div>
           <div class="kv-item"><span>Favorecido</span><strong>${escapeHtml(item.favorecido_nome || "—")}</strong></div>
           <div class="kv-item"><span>${escapeHtml(item.favorecido_tipo || "Documento")}</span><strong class="mono">${escapeHtml(docFav)}</strong></div>
           <div class="kv-item"><span>Modalidade / Pregão</span><strong>${escapeHtml(item.modalidade || "—")} ${item.pregao ? `· ${escapeHtml(item.pregao)}` : ""}</strong></div>
+          <div class="kv-item"><span>Requisição / DIEx</span><strong>${escapeHtml(isLgpd ? "Oculto (LGPD)" : item.diex_label || "—")} ${item.data_requisicao_br ? `(${escapeHtml(item.data_requisicao_br)})` : ""}</strong></div>
         </div>
       </div>
+
+      ${certSectionHtml}
 
       <div class="detail-section">
         <h3>Valores da Nota de Empenho</h3>
@@ -1219,6 +1374,25 @@ function wireEvents() {
     await connectWithProvider(new LocalApiProvider(), $("btn-connect-local-api"));
   });
 
+  $("btn-rebuild-local").addEventListener("click", async () => {
+    if (!state.provider?.supportsRebuild) return;
+    const btn = $("btn-rebuild-local");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Reindexando...";
+    try {
+      await state.provider.rebuildDatabase();
+      const res = await state.provider.refresh();
+      applyLoadedDatabase(res.database, res.label || state.provider.label);
+      showToast("Acervo, TG e Certidões reindexados com sucesso!");
+    } catch (err) {
+      showToast(`Falha ao reindexar: ${err?.message || err}`, 5500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+
   $("btn-refresh").addEventListener("click", async () => {
     if (!state.provider) return;
     const btn = $("btn-refresh");
@@ -1328,6 +1502,18 @@ function wireEvents() {
       const p = btn.dataset.preset;
       if (p === "ug160") state.filters.ug = "160329";
       if (p === "ug167") state.filters.ug = "167329";
+      if (p === "pendente_assinatura") {
+        state.filters.view = "ne";
+        state.filters.anexoFiltro = "pendente_assinatura";
+      }
+      if (p === "certidoes_ok") {
+        state.filters.view = "ne";
+        state.filters.anexoFiltro = "certidoes_ok";
+      }
+      if (p === "certidoes_pendentes") {
+        state.filters.view = "ne";
+        state.filters.anexoFiltro = "certidoes_pendentes";
+      }
       if (p === "com_processo") {
         state.filters.view = "ne";
         state.filters.anexoFiltro = "com_processo";
@@ -1450,7 +1636,7 @@ function wireEvents() {
     const checked = e.target.checked;
     const { slice } = getVisiblePageItems();
     for (const it of slice) {
-      if (!it.documentos || !it.documentos.length) continue;
+      if (it.sigilo_lgpd) continue;
       if (checked) state.selectedIds.add(it.id);
       else state.selectedIds.delete(it.id);
     }
@@ -1472,6 +1658,11 @@ function wireEvents() {
       if (it) openDocumentModal(it, openBtn);
       return;
     }
+    const procBtn = e.target.closest("[data-proc-id]");
+    if (procBtn) {
+      openProcessModal([procBtn.dataset.procId], procBtn);
+      return;
+    }
     const dlBtn = e.target.closest("[data-dl-id]");
     if (dlBtn) {
       const it = findItemById(dlBtn.dataset.dlId);
@@ -1481,6 +1672,17 @@ function wireEvents() {
   $("results-tbody").addEventListener("click", handleRowInteraction);
   $("mobile-cards").addEventListener("click", handleRowInteraction);
 
+  $("btn-montar-processo").addEventListener("click", () => {
+    const neIds = Array.from(state.selectedIds).filter((id) => {
+      const it = findItemById(id);
+      return it && it._kind === "NE" && !it.sigilo_lgpd;
+    });
+    if (!neIds.length) {
+      showToast("Selecione ao menos uma Nota de Empenho (não-LGPD) para montar o processo.");
+      return;
+    }
+    openProcessModal(neIds, $("btn-montar-processo"));
+  });
   $("btn-download-zip").addEventListener("click", downloadSelectedAsZip);
   $("btn-export-csv").addEventListener("click", exportFilteredCsv);
 
@@ -1495,6 +1697,32 @@ function wireEvents() {
       const target = findItemById(jump.dataset.jumpId);
       if (target) openDocumentModal(target);
       else showToast("Documento referenciado não está indexado na base atual.");
+      return;
+    }
+    const procOne = e.target.closest("[data-proc-id]");
+    if (procOne) {
+      closeDocumentModal();
+      openProcessModal([procOne.dataset.procId], procOne);
+      return;
+    }
+    const procGrp = e.target.closest("[data-proc-group]");
+    if (procGrp) {
+      const ne = findItemById(procGrp.dataset.procGroup);
+      const ids = ne?.nes_mesma_requisicao?.length ? ne.nes_mesma_requisicao : [procGrp.dataset.procGroup];
+      closeDocumentModal();
+      openProcessModal(ids, procGrp);
+    }
+  });
+  $("modal-details-pane").addEventListener("change", async (e) => {
+    if (e.target?.id === "input-modal-upload-cert" && state.currentItem?._kind === "NE") {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (!files.length) return;
+      const ne = state.currentItem;
+      await handleCertidoesUpload(files, ne.favorecido_doc_limpo, ne.favorecido_nome, [ne.id]);
+      renderModalDetails(ne);
+      state.currentDocs = ne.sigilo_lgpd ? [] : ne.documentos || [];
+      renderPdfDocTabs();
     }
   });
 
@@ -1535,6 +1763,10 @@ function wireEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("process-modal").classList.contains("hidden")) {
+      closeProcessModal();
+      return;
+    }
     if (e.key === "Escape" && !$("doc-modal").classList.contains("hidden")) {
       closeDocumentModal();
       return;
@@ -1542,13 +1774,1159 @@ function wireEvents() {
     if (
       (e.key === "/" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) &&
       !$("workspace-section").classList.contains("hidden") &&
-      $("doc-modal").classList.contains("hidden")
+      $("doc-modal").classList.contains("hidden") &&
+      $("process-modal").classList.contains("hidden")
     ) {
       const tag = document.activeElement?.tagName;
       if (e.key === "/" && (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT")) return;
       e.preventDefault();
       $("input-omnibox").focus();
     }
+  });
+
+  wireProcessModalEvents();
+}
+
+// ==========================================================================
+// MONTADOR DE PROCESSOS EM 2 ETAPAS + UPLOAD DE CERTIDÕES
+// ==========================================================================
+async function ensureBrasaoBytes() {
+  if (state.brasaoBytes) return state.brasaoBytes;
+  try {
+    const res = await fetch("assets/brasao_armas.png");
+    if (res.ok) {
+      state.brasaoBytes = new Uint8Array(await res.arrayBuffer());
+      return state.brasaoBytes;
+    }
+  } catch {}
+  return null;
+}
+
+async function ensureDefaultRubrica() {
+  if (state.rubricaImg) return state.rubricaImg;
+  if (state.provider?.fetchRubricaPng) {
+    const blob = await state.provider.fetchRubricaPng();
+    if (blob) {
+      const img = await loadImageFromBlob(blob);
+      if (img) {
+        state.rubricaImg = img;
+        const st = $("proc-rubrica-status");
+        if (st) st.textContent = "Rubrica padrão carregada do acervo.";
+        return img;
+      }
+    }
+  }
+  return null;
+}
+
+function loadImageFromBlob(blob) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+function loadSavedSignatario() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.procSignatario);
+    if (raw) {
+      const obj = JSON.parse(raw);
+      if (obj.sigNome) state.proc.sigNome = obj.sigNome;
+      if (obj.sigPosto) state.proc.sigPosto = obj.sigPosto;
+      if (obj.sigCargo) state.proc.sigCargo = obj.sigCargo;
+    }
+    const car = localStorage.getItem(STORAGE_KEYS.procCarimbo);
+    state.proc.carimboAtivo = car === "1";
+  } catch {}
+}
+
+function saveSignatario() {
+  try {
+    localStorage.setItem(
+      STORAGE_KEYS.procSignatario,
+      JSON.stringify({
+        sigNome: state.proc.sigNome,
+        sigPosto: state.proc.sigPosto,
+        sigCargo: state.proc.sigCargo,
+      })
+    );
+  } catch {}
+}
+
+function saveProcessDraftSession() {
+  if (!state.proc.neIds.length) return;
+  try {
+    sessionStorage.setItem(
+      STORAGE_KEYS.procDraftSession,
+      JSON.stringify({
+        neIds: state.proc.neIds,
+        stage: state.proc.stage,
+        dataRequisicaoIso: state.proc.dataRequisicaoIso,
+        dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
+        objeto: state.proc.objeto,
+        fundamento: state.proc.fundamento,
+      })
+    );
+  } catch {}
+}
+
+function setCarimboAtivo(ativo) {
+  state.proc.carimboAtivo = Boolean(ativo);
+  const btn = $("btn-toggle-carimbo");
+  if (btn) {
+    btn.setAttribute("aria-pressed", state.proc.carimboAtivo ? "true" : "false");
+    btn.textContent = state.proc.carimboAtivo
+      ? "Carimbo Digital (Fls.): ATIVADO"
+      : "Carimbo Digital (Fls.): DESATIVADO";
+  }
+  try {
+    localStorage.setItem(STORAGE_KEYS.procCarimbo, state.proc.carimboAtivo ? "1" : "0");
+  } catch {}
+}
+
+function setProcessStage(stage) {
+  state.proc.stage = stage === "etapa2" ? "etapa2" : "etapa1";
+  $("btn-stage-1").classList.toggle("is-stage-active", state.proc.stage === "etapa1");
+  $("btn-stage-2").classList.toggle("is-stage-active", state.proc.stage === "etapa2");
+  $("btn-gen-processo").textContent =
+    state.proc.stage === "etapa1"
+      ? "Montar Etapa 1 p/ Impressão"
+      : "Gerar Processo Completo p/ Impressão";
+
+  for (const p of state.proc.pecas) {
+    if (p.key === "indice" || p.key === "ne_oficial" || p.key === "encerramento") {
+      p.include = state.proc.stage === "etapa2";
+    }
+  }
+  renderProcessPieces();
+  renderProcessAlerts();
+  saveProcessDraftSession();
+}
+
+function revokeProcessOutputUrl() {
+  if (state.proc.outputUrl) {
+    URL.revokeObjectURL(state.proc.outputUrl);
+    state.proc.outputUrl = "";
+  }
+}
+
+function inferirDadosDasNes(neList) {
+  if (!neList.length) return;
+  const primeira = neList[0];
+  const reqIso = neList.map((n) => n.data_requisicao_iso).find(Boolean) || "";
+  const odDates = neList.map((n) => n.data_assinatura_od_iso).filter(Boolean).sort();
+  const odIso = odDates.length ? odDates[odDates.length - 1] : "";
+  const objSug = neList.map((n) => n.objeto_sugerido).find(Boolean) || primeira.descricao || "";
+
+  state.proc.dataRequisicaoIso = reqIso;
+  state.proc.dataAssinaturaOdIso = odIso;
+  state.proc.objeto = objSug;
+
+  // Tentar restaurar rascunho da mesma combinação de NEs se houver
+  try {
+    const draftRaw = sessionStorage.getItem(STORAGE_KEYS.procDraftSession);
+    if (draftRaw) {
+      const draft = JSON.parse(draftRaw);
+      if (
+        Array.isArray(draft.neIds) &&
+        draft.neIds.join("|") === state.proc.neIds.join("|")
+      ) {
+        if (draft.dataRequisicaoIso) state.proc.dataRequisicaoIso = draft.dataRequisicaoIso;
+        if (draft.dataAssinaturaOdIso) state.proc.dataAssinaturaOdIso = draft.dataAssinaturaOdIso;
+        if (draft.objeto) state.proc.objeto = draft.objeto;
+        if (draft.fundamento) state.proc.fundamento = draft.fundamento;
+        if (draft.stage) state.proc.stage = draft.stage;
+      }
+    }
+  } catch {}
+}
+
+function rebuildProcessPiecesPreservingLocal() {
+  const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+  const localExtras = state.proc.pecas.filter((p) => p.origem === "local");
+  const isEtapa2 = state.proc.stage === "etapa2";
+
+  const pecas = [
+    { uid: "gen_capa", key: "capa", rotulo: "Capa", origem: "gerado", include: true, sub: "Capa oficial (sem nº de folha)" },
+    { uid: "gen_indice", key: "indice", rotulo: "Índice", origem: "gerado", include: isEtapa2, sub: "Calculado automaticamente (sem nº de folha)" },
+    { uid: "gen_abertura", key: "abertura", rotulo: "Termo de Abertura", origem: "gerado", include: true, sub: "Folha 01 · data da Requisição" },
+  ];
+
+  // Requisições do acervo
+  const seenPaths = new Set();
+  for (const ne of nes) {
+    for (const d of ne.documentos || []) {
+      if (d.tipo === "requisicao" && !seenPaths.has(d.caminho_relativo)) {
+        seenPaths.add(d.caminho_relativo);
+        pecas.push({
+          uid: `acervo_${d.caminho_relativo}`,
+          key: "requisicao",
+          rotulo: "Requisição",
+          origem: "acervo",
+          doc: d,
+          include: true,
+          sub: `${ne.chave} · ${d.nome_arquivo}`,
+        });
+      }
+    }
+  }
+
+  // Notas de Crédito vinculadas
+  const ncsAdicionadas = new Set();
+  for (const ne of nes) {
+    if (!ne.nc_vinculada || ncsAdicionadas.has(ne.nc_vinculada)) continue;
+    const ncMatches = state.index?.ncByChave.get(ne.nc_vinculada) || [];
+    for (const nc of ncMatches) {
+      const ncDoc = (nc.documentos || []).find((d) => d.tipo === "nc_oficial");
+      if (ncDoc && !seenPaths.has(ncDoc.caminho_relativo)) {
+        seenPaths.add(ncDoc.caminho_relativo);
+        ncsAdicionadas.add(ne.nc_vinculada);
+        pecas.push({
+          uid: `acervo_${ncDoc.caminho_relativo}`,
+          key: "nc",
+          rotulo: "Nota de crédito",
+          origem: "acervo",
+          doc: ncDoc,
+          include: true,
+          sub: `${nc.chave} · ${ncDoc.nome_arquivo}`,
+        });
+      }
+    }
+  }
+
+  // Extras locais arrastados/anexados pelo operador (Requisição/Despacho/BAR/Certidões)
+  for (const ex of localExtras) {
+    pecas.push(ex);
+  }
+
+  // Certidões dos fornecedores (priorizando data exata da NE; se não houver, consulta mais próxima)
+  for (const ne of nes) {
+    if (ne.favorecido_tipo !== "CNPJ") continue;
+    const certs = ne.certidoes || [];
+    let selecionadas = certs.filter((c) => c.mesma_data_emissao);
+    if (!selecionadas.length && certs.length) {
+      const refIso = certs[0].data_emissao_iso;
+      selecionadas = certs.filter((c) => c.data_emissao_iso === refIso);
+    }
+    for (const c of selecionadas) {
+      if (seenPaths.has(c.caminho_relativo)) continue;
+      seenPaths.add(c.caminho_relativo);
+      pecas.push({
+        uid: `cert_${c.caminho_relativo}`,
+        key: "certidoes",
+        rotulo: "Certidões",
+        origem: "acervo",
+        doc: {
+          tipo: "certidao",
+          rotulo: c.tipo_rotulo,
+          caminho_relativo: c.caminho_relativo,
+          nome_arquivo: c.nome_arquivo,
+          tamanho_bytes: c.tamanho_bytes,
+        },
+        include: true,
+        sub: `${ne.favorecido_nome} · ${c.tipo_rotulo} (${c.data_emissao}${c.mesma_data_emissao ? " · data exata" : ""})`,
+      });
+    }
+  }
+
+  // Notas de Empenho assinadas
+  for (const ne of nes) {
+    const neDoc = (ne.documentos || []).find((d) => d.tipo === "ne_oficial");
+    if (neDoc && !seenPaths.has(neDoc.caminho_relativo)) {
+      seenPaths.add(neDoc.caminho_relativo);
+      pecas.push({
+        uid: `ne_${neDoc.caminho_relativo}`,
+        key: "ne_oficial",
+        rotulo: "Notas de Empenho",
+        origem: "acervo",
+        doc: neDoc,
+        include: isEtapa2,
+        sub: `${ne.chave} · ${neDoc.nome_arquivo}`,
+      });
+    }
+  }
+
+  pecas.push({
+    uid: "gen_encerramento",
+    key: "encerramento",
+    rotulo: "Termo de Encerramento",
+    origem: "gerado",
+    include: isEtapa2,
+    sub: "Última folha · data da assinatura pelo OD",
+  });
+
+  state.proc.pecas = pecas;
+}
+
+function renderProcessAlerts() {
+  const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+  const box = $("proc-alerts-box");
+  const erros = [];
+  const avisos = [];
+
+  const ugs = new Set(nes.map((n) => n.ug));
+  if (ugs.size > 1) {
+    erros.push("Atenção: você misturou NEs de UGs diferentes (160329 e 167329) no mesmo processo.");
+  }
+  const hasAnyNePdf = nes.some((n) => n.tem_pdf);
+  const hasPend = nes.some((n) => n.status_assinatura !== "ASSINADA_COM_PDF");
+  if (state.proc.stage === "etapa2" && hasPend) {
+    avisos.push("Uma ou mais NEs ainda não possuem PDF assinado em Empenhos/ (aguardando assinatura do OD ou extração).");
+  }
+  if (!hasAnyNePdf && state.proc.stage === "etapa2") {
+    avisos.push("Etapa 2 selecionada sem PDF de Nota de Empenho no acervo.");
+  }
+  for (const ne of nes) {
+    if (ne.favorecido_tipo === "CNPJ") {
+      const st = ne.certidoes_resumo?.status;
+      if (st === "AUSENTE") avisos.push(`${ne.chave} (${ne.favorecido_nome}): sem certidões anexadas.`);
+      else if (st === "DATA_DIVERGENTE") avisos.push(`${ne.chave}: certidões têm data diferente da emissão (${ne.data_emissao}).`);
+      else if (st === "INCOMPLETA") avisos.push(`${ne.chave}: ${ne.certidoes_resumo?.status_rotulo}.`);
+      else if (st === "IRREGULAR") erros.push(`${ne.chave}: certidão IRREGULAR ou vencida no SICAF.`);
+    }
+  }
+
+  const cron = validarCronologiaDatas({
+    dataRequisicaoIso: state.proc.dataRequisicaoIso,
+    datasEmissaoIso: nes.map((n) => n.data_iso),
+    dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
+    exigirAbertura: false,
+    exigirEncerramento: false,
+  });
+  erros.push(...cron.erros);
+  avisos.push(...cron.avisos);
+
+  if (!erros.length && !avisos.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.classList.toggle("has-error", erros.length > 0);
+  box.innerHTML = [
+    ...erros.map((e) => `<div><strong>Bloqueio:</strong> ${escapeHtml(e)}</div>`),
+    ...avisos.map((a) => `<div><strong>Aviso:</strong> ${escapeHtml(a)}</div>`),
+  ].join("");
+}
+
+function renderProcessNesAndInputs() {
+  const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+  const ug = nes[0]?.ug || "160329";
+  const numeros = nes.map((n) => n.numero || n.chave.slice(-6));
+  const codCapa = formatarCodigoCapa(ug, numeros);
+
+  $("proc-modal-title").textContent = codCapa;
+  $("proc-capa-codigo").value = codCapa;
+  $("proc-data-req").value = state.proc.dataRequisicaoIso || "";
+  $("proc-data-od").value = state.proc.dataAssinaturaOdIso || "";
+  $("proc-objeto").value = state.proc.objeto || "";
+  $("proc-fundamento").value = state.proc.fundamento || "Fundamentada na Lei 14.133/2021.";
+  $("proc-sig-nome").value = state.proc.sigNome;
+  $("proc-sig-posto").value = state.proc.sigPosto;
+  $("proc-sig-cargo").value = state.proc.sigCargo;
+
+  const odHint = nes
+    .map((n) => `${n.chave}: ${n.data_assinatura_od || n.status_assinatura_rotulo || "pendente"}`)
+    .join(" | ");
+  $("proc-data-od-hint").textContent = odHint || "Extraída automaticamente da NE assinada quando disponível.";
+
+  // Chips das NEs
+  const chipsEl = $("proc-nes-chips");
+  chipsEl.innerHTML = nes
+    .map(
+      (n) => `
+      <span class="proc-ne-chip mono">
+        <strong>${escapeHtml(n.chave)}</strong> · ${escapeHtml(n.favorecido_nome)} (${escapeHtml(n.data_emissao || "—")})
+        ${
+          nes.length > 1
+            ? `<button type="button" data-remove-ne="${escapeHtml(n.id)}" title="Remover NE do processo">×</button>`
+            : ""
+        }
+      </span>`
+    )
+    .join("");
+
+  // Botão de NEs irmãs do mesmo DIEx
+  const irmas = new Set();
+  for (const n of nes) {
+    for (const sId of n.nes_mesma_requisicao || []) {
+      if (!state.proc.neIds.includes(sId)) irmas.add(sId);
+    }
+  }
+  const btnSib = $("btn-proc-add-siblings");
+  btnSib.classList.toggle("hidden", irmas.size === 0);
+  if (irmas.size) {
+    btnSib.textContent = `+ Incluir ${irmas.size} NE(s) do mesmo DIEx`;
+    btnSib.dataset.sibIds = Array.from(irmas).join(",");
+  }
+
+  // Datalist para adicionar outras NEs públicas da base
+  const dlProc = $("dl-proc-nes");
+  dlProc.innerHTML = (state.index?.empenhos || [])
+    .filter((n) => !n.sigilo_lgpd && !state.proc.neIds.includes(n.id))
+    .slice(0, 400)
+    .map(
+      (n) =>
+        `<option value="${escapeHtml(n.id)}">${escapeHtml(n.chave)} · ${escapeHtml(n.favorecido_nome)} (${escapeHtml(n.data_emissao || "")})</option>`
+    )
+    .join("");
+
+  // Resumo de certidões por fornecedor + seletor de destino de upload
+  const certsSummary = $("proc-certs-summary");
+  const selCnpj = $("sel-proc-upload-cnpj");
+  selCnpj.innerHTML = "";
+  const seenCnpj = new Set();
+  const rowsCert = [];
+
+  for (const n of nes) {
+    if (n.favorecido_tipo !== "CNPJ" || !n.favorecido_doc_limpo) continue;
+    const keyC = `${n.favorecido_doc_limpo}:${n.data_iso}`;
+    if (!seenCnpj.has(n.favorecido_doc_limpo)) {
+      const opt = document.createElement("option");
+      opt.value = n.favorecido_doc_limpo;
+      opt.dataset.razao = n.favorecido_nome;
+      opt.textContent = `${n.favorecido_nome} (${n.favorecido_doc})`;
+      selCnpj.appendChild(opt);
+      seenCnpj.add(n.favorecido_doc_limpo);
+    }
+    rowsCert.push(`
+      <div class="proc-cert-row" data-key="${escapeHtml(keyC)}">
+        <span><strong>${escapeHtml(n.chave)}</strong> · ${escapeHtml(n.favorecido_nome)} (Emissão: <span class="mono">${escapeHtml(n.data_emissao || "—")}</span>)</span>
+        ${certBadgeForNe(n)}
+      </div>
+    `);
+  }
+  certsSummary.innerHTML =
+    rowsCert.join("") || '<span class="hint">Nenhum favorecido PJ (CNPJ) nas NEs selecionadas.</span>';
+}
+
+function renderProcessPieces() {
+  const list = $("proc-pieces-list");
+  const pecas = state.proc.pecas;
+  const ativas = pecas.filter((p) => p.include).length;
+  $("proc-ready-badge").textContent = `${ativas}/${pecas.length} peças ativas`;
+
+  list.innerHTML = pecas
+    .map(
+      (p, idx) => `
+      <div class="proc-piece-item ${p.include ? "" : "is-disabled"}" data-piece-idx="${idx}">
+        <label class="proc-piece-left">
+          <input type="checkbox" data-piece-toggle="${idx}" ${p.include ? "checked" : ""}>
+          <span class="proc-piece-meta">
+            <strong>${escapeHtml(p.rotulo)}</strong>
+            <span>${escapeHtml(p.sub || "")}</span>
+          </span>
+        </label>
+        <div class="proc-piece-controls">
+          <button type="button" data-piece-up="${idx}" ${idx === 0 ? "disabled" : ""} title="Mover para cima">↑</button>
+          <button type="button" data-piece-down="${idx}" ${idx === pecas.length - 1 ? "disabled" : ""} title="Mover para baixo">↓</button>
+          ${p.origem === "local" ? `<button type="button" data-piece-del="${idx}" title="Remover arquivo local">×</button>` : ""}
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+function showProcessPdfPreview(pdfBytes, filename, indiceItens = null, totalFolhas = 0) {
+  revokeProcessOutputUrl();
+  const blob = new Blob([pdfBytes], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  state.proc.outputBytes = pdfBytes;
+  state.proc.outputFilename = filename;
+  state.proc.outputUrl = url;
+
+  $("btn-proc-print").disabled = false;
+  $("btn-proc-download").disabled = false;
+  const canSave = Boolean(state.provider?.supportsSaveProcesso);
+  $("btn-proc-save-acervo").classList.toggle("hidden", !canSave);
+  $("btn-proc-save-acervo").disabled = !canSave;
+
+  const indEl = $("proc-indice-preview");
+  if (indiceItens && indiceItens.length) {
+    indEl.classList.remove("hidden");
+    indEl.innerHTML =
+      `<strong>Folhas (${totalFolhas}):</strong> ` +
+      indiceItens
+        .map((it) => `<span class="code-chip">${String(it.ordem).padStart(2, "0")}. ${escapeHtml(it.documento)}: fl. ${escapeHtml(it.paginas)}</span>`)
+        .join(" ");
+  } else {
+    indEl.classList.add("hidden");
+    indEl.innerHTML = "";
+  }
+
+  const stage = $("proc-pdf-stage");
+  const iframe = document.createElement("iframe");
+  iframe.className = "pdf-iframe";
+  iframe.title = filename;
+  iframe.src = url;
+  stage.innerHTML = "";
+  stage.appendChild(iframe);
+}
+
+async function openProcessModal(neIds, triggerEl = null) {
+  const validIds = (neIds || []).filter((id) => {
+    const it = state.index?.neMap.get(id);
+    return it && it._kind === "NE" && !it.sigilo_lgpd;
+  });
+  if (!validIds.length) {
+    showToast("Selecione ao menos uma NE pública para montar o processo.");
+    return;
+  }
+  if (triggerEl) state.lastTriggerEl = triggerEl;
+  loadSavedSignatario();
+  state.proc.neIds = Array.from(new Set(validIds));
+  const nes = state.proc.neIds.map((id) => state.index.neMap.get(id)).filter(Boolean);
+  const todasAssinadasComPdf = nes.every((n) => n.tem_pdf);
+  state.proc.stage = todasAssinadasComPdf ? "etapa2" : "etapa1";
+
+  inferirDadosDasNes(nes);
+  rebuildProcessPiecesPreservingLocal();
+  setCarimboAtivo(state.proc.carimboAtivo);
+  setProcessStage(state.proc.stage);
+  renderProcessNesAndInputs();
+  renderProcessPieces();
+  renderProcessAlerts();
+
+  revokeProcessOutputUrl();
+  state.proc.outputBytes = null;
+  $("btn-proc-print").disabled = true;
+  $("btn-proc-download").disabled = true;
+  $("btn-proc-save-acervo").classList.toggle("hidden", !state.provider?.supportsSaveProcesso);
+  $("btn-proc-save-acervo").disabled = true;
+  $("proc-indice-preview").classList.add("hidden");
+  $("proc-pdf-stage").innerHTML = `
+    <div class="pdf-placeholder">
+      <strong>Pronto para montar o processo (${state.proc.stage === "etapa1" ? "Etapa 1" : "Etapa 2"})</strong>
+      <span>Confira as datas e certidões à esquerda e clique em <strong>Gerar Processo p/ Impressão</strong> ou em qualquer peça individual.</span>
+    </div>`;
+
+  $("process-modal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  ensureDefaultRubrica();
+}
+
+function closeProcessModal() {
+  saveProcessDraftSession();
+  $("process-modal").classList.add("hidden");
+  document.body.style.overflow = "";
+  revokeProcessOutputUrl();
+  $("proc-pdf-stage").innerHTML = "";
+  if (state.lastTriggerEl && typeof state.lastTriggerEl.focus === "function") {
+    state.lastTriggerEl.focus();
+  }
+  state.lastTriggerEl = null;
+}
+
+function registrarCertidaoEmMemoria(cert, targetNeIds) {
+  if (!cert || !state.index) return;
+  const cnpj = cert.cnpj;
+  for (const ne of state.index.empenhos) {
+    if (ne.favorecido_doc_limpo !== cnpj && !(targetNeIds || []).includes(ne.id)) continue;
+    ne.certidoes = ne.certidoes || [];
+    const dtNe = ne.data_iso || "";
+    let delta = null;
+    let mesma = false;
+    if (dtNe && cert.data_emissao_iso) {
+      const ms = Date.parse(cert.data_emissao_iso) - Date.parse(dtNe);
+      if (Number.isFinite(ms)) {
+        delta = Math.round(ms / 86400000);
+        mesma = delta === 0;
+      }
+    }
+    const enriquecida = { ...cert, delta_dias: delta, mesma_data_emissao: mesma };
+    if (!ne.certidoes.some((x) => x.caminho_relativo === cert.caminho_relativo)) {
+      ne.certidoes.unshift(enriquecida);
+    }
+    ne.documentos = ne.documentos || [];
+    if (!ne.documentos.some((d) => d.caminho_relativo === cert.caminho_relativo)) {
+      ne.documentos.push({
+        tipo: "certidao",
+        rotulo: `Certidão · ${cert.tipo_rotulo || cert.nome_arquivo}`,
+        caminho_relativo: cert.caminho_relativo,
+        nome_arquivo: cert.nome_arquivo,
+        tamanho_bytes: cert.tamanho_bytes || 0,
+      });
+    }
+    ne.tem_certidoes = true;
+    // Recalcular resumo simples
+    const exatas = ne.certidoes.filter((x) => x.mesma_data_emissao);
+    const temIrreg = (exatas.length ? exatas : ne.certidoes).some((x) => x.situacao === "IRREGULAR");
+    if (temIrreg) {
+      ne.certidoes_resumo = { ...(ne.certidoes_resumo || {}), status: "IRREGULAR", status_rotulo: "Certidão irregular / vencida" };
+    } else if (exatas.length) {
+      const temSicaf = exatas.some((x) => x.tipo_codigo === "consultarSituacaoFornecedor");
+      const temTcu = exatas.some((x) => x.tipo_codigo === "ConsultaConsolidada");
+      ne.certidoes_resumo = {
+        ...(ne.certidoes_resumo || {}),
+        status: temSicaf && temTcu ? "CONFORME_DATA_EXATA" : "INCOMPLETA",
+        status_rotulo: temSicaf && temTcu ? "Certidões OK (data da NE)" : "Parcial na data da NE",
+        qtd_total: ne.certidoes.length,
+        qtd_data_exata: exatas.length,
+      };
+    } else {
+      ne.certidoes_resumo = {
+        ...(ne.certidoes_resumo || {}),
+        status: "DATA_DIVERGENTE",
+        status_rotulo: `Anexadas (${ne.certidoes.length})`,
+        qtd_total: ne.certidoes.length,
+      };
+    }
+  }
+}
+
+async function handleCertidoesUpload(files, cnpj, razaoSocial, targetNeIds = []) {
+  const cnpjDig = String(cnpj || "").replace(/\D/g, "");
+  if (cnpjDig.length !== 14) {
+    showToast("Selecione um fornecedor com CNPJ válido para vincular as certidões.");
+    return;
+  }
+  const canRemote = Boolean(state.provider?.supportsUploadCertidao);
+  let enviados = 0;
+
+  for (const file of files) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (canRemote) {
+      try {
+        const res = await state.provider.uploadCertidao({
+          cnpj: cnpjDig,
+          razaoSocial: razaoSocial || "FORNECEDOR",
+          fileName: file.name,
+          bytes,
+        });
+        if (res.certidao) {
+          registrarCertidaoEmMemoria(res.certidao, targetNeIds);
+        }
+        enviados++;
+      } catch (err) {
+        showToast(`Erro ao enviar ${file.name}: ${err?.message || err}`, 6000);
+      }
+    } else {
+      state.proc.pecas.push({
+        uid: `local_cert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        key: "certidoes",
+        rotulo: "Certidões",
+        origem: "local",
+        bytes,
+        nomeArquivo: file.name,
+        include: true,
+        sub: `${file.name} (anexo local na sessão)`,
+      });
+      enviados++;
+    }
+  }
+
+  if (enviados > 0) {
+    showToast(
+      canRemote
+        ? `${enviados} certidão(ões) salva(s) na pasta Certidoes/ do Acervo!`
+        : `${enviados} certidão(ões) adicionada(s) ao processo atual.`
+    );
+    recomputeAndRender();
+  }
+}
+
+function syncProcInputsToState() {
+  state.proc.dataRequisicaoIso = $("proc-data-req").value;
+  state.proc.dataAssinaturaOdIso = $("proc-data-od").value;
+  state.proc.objeto = $("proc-objeto").value;
+  state.proc.fundamento = $("proc-fundamento").value;
+  state.proc.sigNome = $("proc-sig-nome").value;
+  state.proc.sigPosto = $("proc-sig-posto").value;
+  state.proc.sigCargo = $("proc-sig-cargo").value;
+  saveSignatario();
+  saveProcessDraftSession();
+  renderProcessAlerts();
+}
+
+async function fetchPecaBytes(peca) {
+  if (peca.origem === "local") return peca.bytes;
+  if (peca.origem === "acervo") {
+    const res = await state.provider.fetchPdf(peca.doc);
+    if (res.mode === "drive_link") {
+      throw new Error(`O arquivo ${peca.doc.nome_arquivo} excede 15 MB e precisa ser baixado direto do Drive.`);
+    }
+    return new Uint8Array(await res.blob.arrayBuffer());
+  }
+  return null;
+}
+
+function nomeArquivoProcessoGerado(sufixo = "") {
+  const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+  const ug = (nes[0]?.ug || "160329").slice(0, 3);
+  const ano = nes[0]?.ano || state.database?.meta?.exercicio || 2026;
+  const nums = nes
+    .map((n) => String(n.numero || n.chave.slice(-6)).replace(/\D/g, ""))
+    .map((d) => String(Number(d)).padStart(3, "0"))
+    .join("_");
+  const tag = sufixo || (state.proc.stage === "etapa1" ? "ETAPA1" : "COMPLETO");
+  return `NE_${nums} (${ug}) - ${ano}_${tag}.pdf`;
+}
+
+function wireProcessModalEvents() {
+  $("btn-proc-close").addEventListener("click", closeProcessModal);
+  $("process-modal").addEventListener("click", (e) => {
+    if (e.target === $("process-modal")) closeProcessModal();
+  });
+
+  $("btn-stage-1").addEventListener("click", () => setProcessStage("etapa1"));
+  $("btn-stage-2").addEventListener("click", () => setProcessStage("etapa2"));
+
+  $("btn-toggle-carimbo").addEventListener("click", () => {
+    setCarimboAtivo(!state.proc.carimboAtivo);
+  });
+
+  [
+    "proc-data-req",
+    "proc-data-od",
+    "proc-objeto",
+    "proc-fundamento",
+    "proc-sig-nome",
+    "proc-sig-posto",
+    "proc-sig-cargo",
+  ].forEach((id) => {
+    $(id).addEventListener("input", syncProcInputsToState);
+    $(id).addEventListener("change", syncProcInputsToState);
+  });
+
+  $("input-proc-rubrica").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const img = await loadImageFromBlob(file);
+    if (img) {
+      state.rubricaImg = img;
+      $("proc-rubrica-status").textContent = `Rubrica carregada: ${file.name}`;
+    } else {
+      showToast("Não foi possível carregar a imagem da rubrica.");
+    }
+  });
+
+  $("proc-nes-chips").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-remove-ne]");
+    if (!btn) return;
+    state.proc.neIds = state.proc.neIds.filter((id) => id !== btn.dataset.removeNe);
+    rebuildProcessPiecesPreservingLocal();
+    renderProcessNesAndInputs();
+    renderProcessPieces();
+    renderProcessAlerts();
+    saveProcessDraftSession();
+  });
+
+  $("btn-proc-add-siblings").addEventListener("click", () => {
+    const extra = ($("btn-proc-add-siblings").dataset.sibIds || "").split(",").filter(Boolean);
+    state.proc.neIds = Array.from(new Set([...state.proc.neIds, ...extra]));
+    const nes = state.proc.neIds.map((id) => state.index.neMap.get(id)).filter(Boolean);
+    const odDates = nes.map((n) => n.data_assinatura_od_iso).filter(Boolean).sort();
+    if (odDates.length) state.proc.dataAssinaturaOdIso = odDates[odDates.length - 1];
+    rebuildProcessPiecesPreservingLocal();
+    renderProcessNesAndInputs();
+    renderProcessPieces();
+    renderProcessAlerts();
+    saveProcessDraftSession();
+  });
+
+  $("btn-proc-add-ne").addEventListener("click", () => {
+    const raw = $("input-proc-add-ne").value.trim().toUpperCase();
+    if (!raw) return;
+    let found = state.index?.neMap.get(raw);
+    if (!found) {
+      found = (state.index?.empenhos || []).find((n) => !n.sigilo_lgpd && (n.chave === raw || n.id === raw));
+    }
+    if (!found || found.sigilo_lgpd) {
+      showToast("NE não encontrada ou protegida por sigilo LGPD.");
+      return;
+    }
+    if (!state.proc.neIds.includes(found.id)) {
+      state.proc.neIds.push(found.id);
+      const nes = state.proc.neIds.map((id) => state.index.neMap.get(id)).filter(Boolean);
+      const odDates = nes.map((n) => n.data_assinatura_od_iso).filter(Boolean).sort();
+      if (odDates.length) state.proc.dataAssinaturaOdIso = odDates[odDates.length - 1];
+      rebuildProcessPiecesPreservingLocal();
+      renderProcessNesAndInputs();
+      renderProcessPieces();
+      renderProcessAlerts();
+      saveProcessDraftSession();
+    }
+    $("input-proc-add-ne").value = "";
+  });
+
+  $("input-proc-upload-certs").addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    const sel = $("sel-proc-upload-cnpj");
+    const opt = sel.options[sel.selectedIndex];
+    const cnpj = sel.value || "";
+    const razao = opt?.dataset?.razao || "FORNECEDOR";
+    await handleCertidoesUpload(files, cnpj, razao, state.proc.neIds);
+    rebuildProcessPiecesPreservingLocal();
+    renderProcessNesAndInputs();
+    renderProcessPieces();
+    renderProcessAlerts();
+  });
+
+  $("input-proc-extra-pdf").addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    for (const file of files) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const up = file.name.toUpperCase();
+      let rot = "Requisição";
+      if (up.includes("DESPACHO")) rot = "Despacho";
+      else if (up.includes("BAR")) rot = "BAR";
+      else if (up.includes("BI")) rot = "BI";
+      else if (up.includes("ANULAC")) rot = "Termo de Anulação";
+      else if (up.includes("REFORC")) rot = "Termo de Reforço";
+      // Inserir antes das certidões
+      const certIdx = state.proc.pecas.findIndex((p) => p.key === "certidoes" || p.key === "ne_oficial");
+      const nova = {
+        uid: `local_ex_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        key: "extra",
+        rotulo: rot,
+        origem: "local",
+        bytes,
+        nomeArquivo: file.name,
+        include: true,
+        sub: `${file.name} (anexo local)`,
+      };
+      if (certIdx >= 0) state.proc.pecas.splice(certIdx, 0, nova);
+      else state.proc.pecas.push(nova);
+    }
+    renderProcessPieces();
+  });
+
+  $("proc-pieces-list").addEventListener("click", (e) => {
+    const toggle = e.target.closest("[data-piece-toggle]");
+    if (toggle) {
+      const idx = Number(toggle.dataset.pieceToggle);
+      state.proc.pecas[idx].include = toggle.checked;
+      renderProcessPieces();
+      return;
+    }
+    const up = e.target.closest("[data-piece-up]");
+    if (up) {
+      const idx = Number(up.dataset.pieceUp);
+      if (idx > 0) {
+        const tmp = state.proc.pecas[idx - 1];
+        state.proc.pecas[idx - 1] = state.proc.pecas[idx];
+        state.proc.pecas[idx] = tmp;
+        renderProcessPieces();
+      }
+      return;
+    }
+    const dn = e.target.closest("[data-piece-down]");
+    if (dn) {
+      const idx = Number(dn.dataset.pieceDown);
+      if (idx < state.proc.pecas.length - 1) {
+        const tmp = state.proc.pecas[idx + 1];
+        state.proc.pecas[idx + 1] = state.proc.pecas[idx];
+        state.proc.pecas[idx] = tmp;
+        renderProcessPieces();
+      }
+      return;
+    }
+    const del = e.target.closest("[data-piece-del]");
+    if (del) {
+      const idx = Number(del.dataset.pieceDel);
+      state.proc.pecas.splice(idx, 1);
+      renderProcessPieces();
+    }
+  });
+
+  // Geração de peças individuais e Processo Completo
+  const setProgress = (msg = "") => {
+    const box = $("proc-progress-bar");
+    if (!msg) {
+      box.classList.add("hidden");
+    } else {
+      $("proc-progress-text").textContent = msg;
+      box.classList.remove("hidden");
+    }
+  };
+
+  $("btn-gen-capa").addEventListener("click", async () => {
+    syncProcInputsToState();
+    try {
+      setProgress("Gerando Capa de Processo...");
+      const nes = state.proc.neIds.map((id) => state.index.neMap.get(id)).filter(Boolean);
+      const bytes = await gerarCapaPdf(
+        {
+          ug: nes[0]?.ug || "160329",
+          numerosNe: nes.map((n) => n.numero || n.chave.slice(-6)),
+          objeto: state.proc.objeto,
+          fundamentoLegal: state.proc.fundamento,
+        },
+        await ensureBrasaoBytes()
+      );
+      showProcessPdfPreview(bytes, nomeArquivoProcessoGerado("CAPA"));
+    } catch (err) {
+      showToast(err?.message || String(err), 5000);
+    } finally {
+      setProgress("");
+    }
+  });
+
+  $("btn-gen-abertura").addEventListener("click", async () => {
+    syncProcInputsToState();
+    if (!state.proc.dataRequisicaoIso) {
+      showToast("Informe a Data da Requisição para gerar o Termo de Abertura.", 4500);
+      $("proc-data-req").focus();
+      return;
+    }
+    try {
+      setProgress("Gerando Termo de Abertura...");
+      const bytes = await gerarTermoAberturaPdf(
+        {
+          dataRequisicaoIso: state.proc.dataRequisicaoIso,
+          signatarioNome: state.proc.sigNome,
+          signatarioPosto: state.proc.sigPosto,
+          signatarioCargo: state.proc.sigCargo,
+        },
+        await ensureBrasaoBytes()
+      );
+      showProcessPdfPreview(bytes, nomeArquivoProcessoGerado("TERMO_ABERTURA"));
+    } catch (err) {
+      showToast(err?.message || String(err), 5000);
+    } finally {
+      setProgress("");
+    }
+  });
+
+  $("btn-gen-encerramento").addEventListener("click", async () => {
+    syncProcInputsToState();
+    if (!state.proc.dataAssinaturaOdIso) {
+      showToast("Informe a Data de Assinatura pelo OD para gerar o Termo de Encerramento.", 4500);
+      $("proc-data-od").focus();
+      return;
+    }
+    try {
+      setProgress("Gerando Termo de Encerramento...");
+      const bytes = await gerarTermoEncerramentoPdf(
+        {
+          dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
+          signatarioNome: state.proc.sigNome,
+          signatarioPosto: state.proc.sigPosto,
+          signatarioCargo: state.proc.sigCargo,
+        },
+        await ensureBrasaoBytes()
+      );
+      showProcessPdfPreview(bytes, nomeArquivoProcessoGerado("TERMO_ENCERRAMENTO"));
+    } catch (err) {
+      showToast(err?.message || String(err), 5000);
+    } finally {
+      setProgress("");
+    }
+  });
+
+  $("btn-gen-certidoes").addEventListener("click", async () => {
+    const certPecas = state.proc.pecas.filter((p) => p.include && p.key === "certidoes");
+    if (!certPecas.length) {
+      showToast("Nenhuma certidão marcada na lista de peças.");
+      return;
+    }
+    try {
+      setProgress("Unificando certidões do processo...");
+      const resolved = [];
+      for (const p of certPecas) {
+        resolved.push({ rotulo: p.rotulo, bytes: await fetchPecaBytes(p) });
+      }
+      const res = await montarProcessoPdf({
+        capaBytes: null,
+        pecas: resolved,
+        incluirIndice: false,
+        aplicarCarimbo: false,
+        onProgress: setProgress,
+      });
+      showProcessPdfPreview(res.bytes, nomeArquivoProcessoGerado("CERTIDOES"));
+    } catch (err) {
+      showToast(err?.message || String(err), 5000);
+    } finally {
+      setProgress("");
+    }
+  });
+
+  $("btn-gen-indice").addEventListener("click", async () => {
+    try {
+      setProgress("Contando páginas reais das peças para gerar Índice...");
+      const { PDFDocument } = window.PDFLib;
+      const brasao = await ensureBrasaoBytes();
+      const itens = [];
+      let folha = 0;
+      for (const p of state.proc.pecas) {
+        if (!p.include || p.key === "capa" || p.key === "indice") continue;
+        let qtd = 1;
+        if (p.origem === "acervo" || p.origem === "local") {
+          const b = await fetchPecaBytes(p);
+          const d = await PDFDocument.load(b, { ignoreEncryption: true });
+          qtd = d.getPageCount();
+        }
+        const ini = folha + 1;
+        const fim = folha + qtd;
+        folha = fim;
+        const faixa = ini === fim ? String(ini).padStart(2, "0") : `${String(ini).padStart(2, "0")}–${String(fim).padStart(2, "0")}`;
+        if (itens.length && itens[itens.length - 1].documento === p.rotulo) {
+          const prev = itens[itens.length - 1];
+          prev.paginas = `${prev.paginas.split("–")[0]}–${String(fim).padStart(2, "0")}`;
+        } else {
+          itens.push({ ordem: itens.length + 1, documento: p.rotulo, paginas: faixa });
+        }
+      }
+      const idxBytes = await gerarIndicePdf(itens, brasao);
+      showProcessPdfPreview(idxBytes, nomeArquivoProcessoGerado("INDICE"), itens, folha);
+    } catch (err) {
+      showToast(err?.message || String(err), 5000);
+    } finally {
+      setProgress("");
+    }
+  });
+
+  $("btn-gen-processo").addEventListener("click", async () => {
+    syncProcInputsToState();
+    const nes = state.proc.neIds.map((id) => state.index.neMap.get(id)).filter(Boolean);
+    const incCapa = state.proc.pecas.some((p) => p.key === "capa" && p.include);
+    const incIndice = state.proc.pecas.some((p) => p.key === "indice" && p.include);
+    const incAbert = state.proc.pecas.some((p) => p.key === "abertura" && p.include);
+    const incEncerr = state.proc.pecas.some((p) => p.key === "encerramento" && p.include);
+
+    const cron = validarCronologiaDatas({
+      dataRequisicaoIso: state.proc.dataRequisicaoIso,
+      datasEmissaoIso: nes.map((n) => n.data_iso),
+      dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
+      exigirAbertura: incAbert,
+      exigirEncerramento: incEncerr,
+    });
+    if (cron.erros.length) {
+      showToast(cron.erros[0], 5500);
+      return;
+    }
+
+    try {
+      const brasao = await ensureBrasaoBytes();
+      const rubrica = state.proc.carimboAtivo ? await ensureDefaultRubrica() : null;
+      let capaBytes = null;
+      if (incCapa) {
+        setProgress("Gerando Capa de Processo...");
+        capaBytes = await gerarCapaPdf(
+          {
+            ug: nes[0]?.ug || "160329",
+            numerosNe: nes.map((n) => n.numero || n.chave.slice(-6)),
+            objeto: state.proc.objeto,
+            fundamentoLegal: state.proc.fundamento,
+          },
+          brasao
+        );
+      }
+
+      const pecasResolvidas = [];
+      for (const p of state.proc.pecas) {
+        if (!p.include || p.key === "capa" || p.key === "indice") continue;
+        if (p.key === "abertura") {
+          setProgress("Gerando Termo de Abertura...");
+          const abBytes = await gerarTermoAberturaPdf(
+            {
+              dataRequisicaoIso: state.proc.dataRequisicaoIso,
+              signatarioNome: state.proc.sigNome,
+              signatarioPosto: state.proc.sigPosto,
+              signatarioCargo: state.proc.sigCargo,
+            },
+            brasao
+          );
+          pecasResolvidas.push({ rotulo: p.rotulo, bytes: abBytes });
+        } else if (p.key === "encerramento") {
+          setProgress("Gerando Termo de Encerramento...");
+          const encBytes = await gerarTermoEncerramentoPdf(
+            {
+              dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
+              signatarioNome: state.proc.sigNome,
+              signatarioPosto: state.proc.sigPosto,
+              signatarioCargo: state.proc.sigCargo,
+            },
+            brasao
+          );
+          pecasResolvidas.push({ rotulo: p.rotulo, bytes: encBytes });
+        } else {
+          setProgress(`Carregando ${p.rotulo}...`);
+          const b = await fetchPecaBytes(p);
+          if (b) pecasResolvidas.push({ rotulo: p.rotulo, bytes: b });
+        }
+      }
+
+      const res = await montarProcessoPdf({
+        capaBytes,
+        pecas: pecasResolvidas,
+        incluirIndice: incIndice,
+        aplicarCarimbo: state.proc.carimboAtivo,
+        rubricaImg: rubrica,
+        brasaoBytes: brasao,
+        onProgress: setProgress,
+      });
+      showProcessPdfPreview(res.bytes, nomeArquivoProcessoGerado(), res.indice, res.totalFolhas);
+      showToast(`Processo montado (${res.totalPaginas} pág., ${res.totalFolhas} folha(s) numeradas)!`);
+    } catch (err) {
+      showToast(`Erro ao montar processo: ${err?.message || err}`, 6000);
+    } finally {
+      setProgress("");
+    }
+  });
+
+  $("btn-proc-print").addEventListener("click", () => {
+    if (!state.proc.outputUrl) return;
+    const win = window.open(state.proc.outputUrl, "_blank", "noopener,noreferrer");
+    if (win) {
+      win.addEventListener("load", () => {
+        try {
+          win.focus();
+          win.print();
+        } catch {}
+      });
+    } else {
+      const iframe = $("proc-pdf-stage").querySelector("iframe");
+      try {
+        iframe?.contentWindow?.focus();
+        iframe?.contentWindow?.print();
+      } catch {
+        showToast("Use o botão Baixar PDF ou Ctrl+P na aba aberta.");
+      }
+    }
+  });
+
+  $("btn-proc-download").addEventListener("click", () => {
+    if (!state.proc.outputBytes) return;
+    const blob = new Blob([state.proc.outputBytes], { type: "application/pdf" });
+    triggerBlobDownload(blob, state.proc.outputFilename || "Processo_BCMS.pdf");
+  });
+
+  $("btn-proc-save-acervo").addEventListener("click", async () => {
+    if (!state.proc.outputBytes || !state.provider?.supportsSaveProcesso) return;
+    const btn = $("btn-proc-save-acervo");
+    btn.disabled = true;
+    btn.textContent = "Salvando...";
+    try {
+      const res = await state.provider.saveProcesso({
+        fileName: state.proc.outputFilename || nomeArquivoProcessoGerado(),
+        bytes: state.proc.outputBytes,
+      });
+      showToast(`Processo salvo no Acervo: ${res.caminho_relativo}`, 5500);
+    } catch (err) {
+      showToast(`Erro ao salvar no Acervo: ${err?.message || err}`, 5500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Salvar no Acervo";
+    }
+  });
+
+  window.addEventListener("pagehide", saveProcessDraftSession);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveProcessDraftSession();
   });
 }
 

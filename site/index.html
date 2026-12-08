@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
   <meta name="description" content="Sistema institucional de consulta, pesquisa e download de Notas de Empenho (NE), Notas de Crédito (NC), Requisições e Processos Escaneados do BCMS — conectado ao Google Drive privado.">
-  <title>Acervo Digital SIAFI — Consulta de Empenhos e Créditos · BCMS 2026</title>
+  <title>Acervo Digital SIAFI — Consulta de Empenhos e Créditos · BCMS</title>
   <link rel="icon" type="image/png" href="assets/BCMS.png">
-  <link rel="stylesheet" href="design-tokens.css">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="design-tokens.css?v=20261207">
+  <link rel="stylesheet" href="styles.css?v=20261207">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Pular para o conteúdo principal</a>
@@ -19,8 +19,8 @@
       <div class="brand">
         <img class="brand-logo" src="assets/BCMS.png" alt="Brasão do Batalhão Central de Manutenção e Suprimento" width="48" height="48">
         <div class="brand-text">
-          <h1>Acervo Digital SIAFI · BCMS 2026</h1>
-          <p>Consulta unificada de Notas de Empenho, Notas de Crédito, Requisições e Processos</p>
+          <h1 id="brand-title">Acervo Digital SIAFI · BCMS 2026</h1>
+          <p>Consulta unificada de Notas de Empenho, Notas de Crédito, Certidões e Montagem de Processos</p>
         </div>
       </div>
 
@@ -37,6 +37,9 @@
         </button>
         <button id="btn-share-link" type="button" class="btn btn-sm btn-primary hidden" title="Gerar e copiar link direto de 1 clique para compartilhar no grupo do batalhão">
           Copiar Link p/ Grupo
+        </button>
+        <button id="btn-rebuild-local" type="button" class="btn btn-sm hidden" title="Reescanear pastas, TG e certidões no disco local">
+          Reindexar Acervo
         </button>
         <button id="btn-refresh" type="button" class="btn btn-sm hidden" title="Recarregar banco e mapa de PDFs do Drive">
           Atualizar Base
@@ -197,6 +200,9 @@
             <button type="button" class="preset-btn" data-preset="all">Limpar Tudo</button>
             <button type="button" class="preset-btn" data-preset="ug160">UG 160329 (OGU)</button>
             <button type="button" class="preset-btn" data-preset="ug167">UG 167329 (FEx)</button>
+            <button type="button" class="preset-btn" data-preset="pendente_assinatura">Aguardando Assinatura (TG)</button>
+            <button type="button" class="preset-btn" data-preset="certidoes_ok">Certidões OK</button>
+            <button type="button" class="preset-btn" data-preset="certidoes_pendentes">Certidões Pendentes</button>
             <button type="button" class="preset-btn" data-preset="com_processo">NEs c/ Processo Escaneado</button>
             <button type="button" class="preset-btn" data-preset="com_requisicao">NEs c/ Requisição</button>
             <button type="button" class="preset-btn" data-preset="com_saldo_nc">NCs c/ Saldo Disponível</button>
@@ -325,6 +331,11 @@
                 <label for="flt-anexo">Disponibilidade de Documentos / Saldo</label>
                 <select id="flt-anexo">
                   <option value="">Qualquer</option>
+                  <option value="pendente_assinatura">Aguardando Assinatura do OD (TG)</option>
+                  <option value="assinada_sem_pdf">Assinada no TG (sem PDF em Empenhos/)</option>
+                  <option value="certidoes_ok">Com Certidões OK na Data da NE</option>
+                  <option value="certidoes_pendentes">Sem Certidões ou Data Divergente</option>
+                  <option value="pronta_etapa2">Pronta p/ Fechar (NE Assinada c/ PDF)</option>
                   <option value="com_pdf">Com PDF Oficial no Drive</option>
                   <option value="com_processo">Com Processo Escaneado</option>
                   <option value="com_requisicao">Com Requisição (Inicial/Reforço/Anulação)</option>
@@ -405,6 +416,9 @@
                 Filtros na Tabela
               </button>
 
+              <button id="btn-montar-processo" type="button" class="btn btn-sm btn-primary" disabled title="Abrir Montador de Processo para as NEs selecionadas">
+                Montar Processo <span id="selected-ne-badge">(0)</span>
+              </button>
               <button id="btn-download-zip" type="button" class="btn btn-sm btn-emerald" disabled>
                 Baixar Selecionados (.ZIP) <span id="selected-count-badge">(0)</span>
               </button>
@@ -567,8 +581,154 @@
     </div>
   </div>
 
+  <!-- MODAL MONTADOR DE PROCESSO (2 ETAPAS) -->
+  <div id="process-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="proc-modal-title">
+    <div class="modal-shell proc-modal-shell">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="badge badge-ne">MONTAR PROCESSO</span>
+          <h2 id="proc-modal-title" class="mono">NE —</h2>
+          <span id="proc-ready-badge" class="badge badge-neutral">0 peças</span>
+        </div>
+        <div class="modal-header-actions">
+          <div class="stage-toggle-group" role="group" aria-label="Etapa de montagem do processo">
+            <button id="btn-stage-1" type="button" class="btn btn-sm is-stage-active" data-stage="etapa1">
+              Etapa 1 · Abertura &amp; Certidões
+            </button>
+            <button id="btn-stage-2" type="button" class="btn btn-sm" data-stage="etapa2">
+              Etapa 2 · Processo Completo
+            </button>
+          </div>
+          <button id="btn-toggle-carimbo" type="button" class="btn btn-sm stamp-toggle-btn" aria-pressed="false" title="Ativar ou desativar o carimbo digital Fls. NN no canto superior direito das folhas">
+            Carimbo Digital (Fls.): DESATIVADO
+          </button>
+          <button id="btn-proc-close" type="button" class="btn btn-sm btn-primary" aria-label="Fechar montador (Esc)">Fechar (Esc)</button>
+        </div>
+      </div>
+
+      <div class="modal-body-split proc-modal-body">
+        <div class="modal-details-pane proc-config-pane">
+          <div id="proc-alerts-box" class="proc-alerts-box hidden"></div>
+
+          <section class="detail-section">
+            <div class="section-head-inline">
+              <h3>1. Notas de Empenho do Processo</h3>
+              <button id="btn-proc-add-siblings" type="button" class="btn btn-sm hidden">+ Incluir NEs irmãs do DIEx</button>
+            </div>
+            <div id="proc-nes-chips" class="proc-nes-chips"></div>
+            <div class="proc-add-ne-row">
+              <input id="input-proc-add-ne" type="text" list="dl-proc-nes" placeholder="Adicionar outra NE ao mesmo processo (ex: 2026NE000331)...">
+              <datalist id="dl-proc-nes"></datalist>
+              <button id="btn-proc-add-ne" type="button" class="btn btn-sm">Adicionar NE</button>
+            </div>
+          </section>
+
+          <section class="detail-section">
+            <h3>2. Capa, Datas Oficiais e Signatário</h3>
+            <div class="kv-grid">
+              <div class="field">
+                <label for="proc-capa-codigo">Identificação da Capa</label>
+                <input id="proc-capa-codigo" type="text" class="mono" readonly>
+              </div>
+              <div class="field">
+                <label for="proc-data-req">Data da Requisição (Termo de Abertura)</label>
+                <input id="proc-data-req" type="date">
+              </div>
+              <div class="field">
+                <label for="proc-data-od">Data Assinatura OD (Termo de Encerramento)</label>
+                <input id="proc-data-od" type="date">
+                <span id="proc-data-od-hint" class="hint">Extraída automaticamente da NE assinada quando disponível.</span>
+              </div>
+            </div>
+            <div class="field">
+              <label for="proc-objeto">Objeto da Capa</label>
+              <input id="proc-objeto" type="text" placeholder="Ex: CONTRATAÇÃO DE MANUTENÇÃO PREDIAL">
+            </div>
+            <div class="field">
+              <label for="proc-fundamento">Fundamento Legal</label>
+              <input id="proc-fundamento" type="text" value="Fundamentada na Lei 14.133/2021.">
+            </div>
+            <details class="guide-details">
+              <summary>Signatário dos Termos e Rubrica Opcional do Carimbo</summary>
+              <div class="kv-grid" style="margin-top: 10px;">
+                <div class="field">
+                  <label for="proc-sig-nome">Nome do Signatário</label>
+                  <input id="proc-sig-nome" type="text">
+                </div>
+                <div class="field">
+                  <label for="proc-sig-posto">Posto / Grad</label>
+                  <input id="proc-sig-posto" type="text">
+                </div>
+                <div class="field">
+                  <label for="proc-sig-cargo">Função / Cargo</label>
+                  <input id="proc-sig-cargo" type="text">
+                </div>
+              </div>
+              <div class="field" style="margin-top: 10px;">
+                <label for="input-proc-rubrica">Rubrica opcional para o carimbo (.PNG transparente)</label>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <input id="input-proc-rubrica" type="file" accept="image/png" style="flex:1;">
+                  <span id="proc-rubrica-status" class="hint">Sem rubrica (só Fls. NN).</span>
+                </div>
+              </div>
+            </details>
+          </section>
+
+          <section class="detail-section">
+            <div class="section-head-inline">
+              <h3>3. Peças e Certidões do Processo</h3>
+              <span class="hint">Capa e Índice não recebem número; Termo de Abertura = Fl. 01.</span>
+            </div>
+            <div id="proc-certs-summary" class="proc-certs-summary"></div>
+            <div class="proc-upload-bar">
+              <label class="btn btn-sm" for="input-proc-upload-certs" style="cursor:pointer;">
+                + Anexar Certidões (PDF)
+              </label>
+              <input id="input-proc-upload-certs" type="file" accept="application/pdf" multiple class="sr-only">
+              <select id="sel-proc-upload-cnpj" class="sort-select" title="Fornecedor para vincular as certidões enviadas"></select>
+              <label class="btn btn-sm" for="input-proc-extra-pdf" style="cursor:pointer;">
+                + Anexar Requisição / Despacho / BAR (PDF)
+              </label>
+              <input id="input-proc-extra-pdf" type="file" accept="application/pdf" multiple class="sr-only">
+            </div>
+            <div id="proc-pieces-list" class="proc-pieces-list"></div>
+          </section>
+        </div>
+
+        <div class="modal-pdf-pane">
+          <div class="pdf-toolbar proc-actions-toolbar">
+            <div class="pdf-tabs" aria-label="Geração individual de peças">
+              <button id="btn-gen-capa" type="button" class="pdf-tab-btn">Gerar Capa</button>
+              <button id="btn-gen-abertura" type="button" class="pdf-tab-btn">Termo de Abertura</button>
+              <button id="btn-gen-certidoes" type="button" class="pdf-tab-btn">Certidões</button>
+              <button id="btn-gen-encerramento" type="button" class="pdf-tab-btn">Termo de Encerramento</button>
+              <button id="btn-gen-indice" type="button" class="pdf-tab-btn">Gerar Índice</button>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button id="btn-gen-processo" type="button" class="btn btn-sm btn-primary">Gerar Processo p/ Impressão</button>
+              <button id="btn-proc-print" type="button" class="btn btn-sm" disabled>Imprimir</button>
+              <button id="btn-proc-download" type="button" class="btn btn-sm btn-emerald" disabled>Baixar PDF</button>
+              <button id="btn-proc-save-acervo" type="button" class="btn btn-sm hidden" disabled>Salvar no Acervo</button>
+            </div>
+          </div>
+          <div id="proc-progress-bar" class="batch-progress hidden" aria-live="polite">
+            <span id="proc-progress-text">Preparando PDF...</span>
+          </div>
+          <div id="proc-indice-preview" class="proc-indice-preview hidden"></div>
+          <div id="proc-pdf-stage" class="pdf-viewer-stage">
+            <div class="pdf-placeholder">
+              <strong>Pronto para montar o processo</strong>
+              <span>Confira as datas, certidões e peças à esquerda e clique em <strong>Gerar Processo p/ Impressão</strong> ou em qualquer peça avulsa acima.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js"></script>
+  <script src="js/vendor/pdf-lib.min.js?v=1.17.1"></script>
+  <script type="module" src="js/app.js?v=20261207"></script>
 </body>
 </html>

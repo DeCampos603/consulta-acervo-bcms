@@ -7,7 +7,7 @@
  * 1. Abra https://script.google.com com a conta dona da pasta no Google Drive.
  * 2. Crie um novo projeto e cole todo este código em `Código.gs` (Code.gs).
  * 3. Em "Configurações do projeto" -> "Propriedades do script", adicione:
- *      - ROOT_FOLDER_ID : ID da pasta `Acervo-Empenhos-BCMS-2026` no Google Drive
+ *      - ROOT_FOLDER_ID : ID da pasta `Acervo-Empenhos-BCMS-2026` (ou 2027) no Google Drive
  *      - ACCESS_TOKEN   : senha/token secreto forte escolhido por você
  *    (Ou preencha `configurarInicial()` abaixo, rode uma única vez e apague os valores.)
  * 4. Clique em "Implantar" -> "Nova implantação" -> "App da Web":
@@ -21,14 +21,20 @@ var ALLOWED_SUBFOLDERS = [
   "Empenhos",
   "Empenhos GVA",
   "Notas de Crédito",
+  "Certidoes",
+  "Certidões",
   "REQUISICOES_REFORCO_ANULACAO_2026",
-  "PROCESSOS ESCANEADOS 2026"
+  "REQUISICOES_REFORCO_ANULACAO_2027",
+  "PROCESSOS ESCANEADOS 2026",
+  "PROCESSOS ESCANEADOS 2027",
+  "PROCESSOS MONTADOS 2026",
+  "PROCESSOS MONTADOS 2027"
 ];
 
 var DB_FILENAME = "banco_consulta_bcms.json";
 var MAP_FILENAME = "drive_file_map.json";
 var MAP_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
-var MAX_BASE64_BYTES = 15 * 1024 * 1024;   // 15 MB (acima disso, retorna link direto autenticado)
+var MAX_BASE64_BYTES = 15 * 1024 * 1024;   // 15 MB
 
 /**
  * Opcional: preencha temporariamente e execute 1 vez para gravar as propriedades.
@@ -46,7 +52,8 @@ function doGet() {
   return jsonOut_({
     ok: true,
     service: "BCMS Acervo Drive Bridge",
-    version: "1.0.0",
+    version: "1.2.0",
+    capabilities: { uploadCertidao: true, saveProcesso: true },
     hint: "Use POST JSON (Content-Type: text/plain) com action e token."
   });
 }
@@ -83,7 +90,8 @@ function doPost(e) {
         pasta: rootFolder.getName(),
         tem_banco: Boolean(dbFile),
         atualizado_em: dbFile ? dbFile.getLastUpdated().toISOString() : null,
-        arquivos_mapeados: Object.keys(mapObj.files || {}).length
+        arquivos_mapeados: Object.keys(mapObj.files || {}).length,
+        capabilities: { uploadCertidao: true, saveProcesso: true }
       });
     }
 
@@ -105,7 +113,8 @@ function doPost(e) {
         atualizado_em: db.getLastUpdated().toISOString(),
         database: databaseJson,
         fileMap: safeFileMap,
-        mapUpdatedAt: mapData.updatedAt
+        mapUpdatedAt: mapData.updatedAt,
+        capabilities: { uploadCertidao: true, saveProcesso: true }
       });
     }
 
@@ -123,10 +132,8 @@ function doPost(e) {
       var relPath = String(req.relativePath || "").replace(/^\/+/, "");
       var targetId = String(req.fileId || "");
 
-      // Lista branca estrita: só libera arquivos catalogados dentro das subpastas autorizadas
       var resolved = resolveAuthorizedEntry_(mapStore.files || {}, relPath, targetId);
       if (!resolved) {
-        // Tenta reconstruir o mapa caso seja um PDF recém-adicionado no Drive
         mapStore = loadOrBuildMap_(rootFolder, true);
         resolved = resolveAuthorizedEntry_(mapStore.files || {}, relPath, targetId);
       }
@@ -183,9 +190,164 @@ function doPost(e) {
       });
     }
 
+    if (action === "upload_certidao") {
+      return jsonOut_(handleUploadCertidao_(rootFolder, req));
+    }
+
+    if (action === "save_processo") {
+      return jsonOut_(handleSaveProcesso_(rootFolder, req));
+    }
+
     return jsonOut_({ ok: false, error: "Ação desconhecida: " + action });
   } catch (err) {
     return jsonOut_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+function handleUploadCertidao_(rootFolder, req) {
+  var cnpj = String(req.cnpj || "").replace(/\D/g, "");
+  if (!/^\d{14}$/.test(cnpj)) {
+    return { ok: false, error: "CNPJ inválido (deve ter 14 dígitos)." };
+  }
+  var safeName = sanitizePdfFilename_(req.fileName);
+  if (!safeName) {
+    return { ok: false, error: "Nome de arquivo PDF inválido." };
+  }
+  var bytes = decodeAndValidatePdfBase64_(req.dataBase64);
+
+  var certRoot = getOrCreateSubfolder_(rootFolder, "Certidoes");
+  var targetFolder = findFolderByPrefix_(certRoot, cnpj + " - ");
+  if (!targetFolder) {
+    var razao = sanitizeFolderTitle_(req.razaoSocial || "FORNECEDOR");
+    targetFolder = certRoot.createFolder(cnpj + " - " + razao);
+  }
+
+  var existing = findSingleFile_(targetFolder, safeName);
+  var relPath = "Certidoes/" + targetFolder.getName() + "/" + safeName;
+  if (existing) {
+    upsertMapEntry_(rootFolder, relPath, existing.getId(), existing.getSize());
+    return {
+      ok: true,
+      alreadyExists: true,
+      fileId: existing.getId(),
+      relativePath: relPath,
+      name: existing.getName(),
+      size: existing.getSize()
+    };
+  }
+
+  var blob = Utilities.newBlob(bytes, "application/pdf", safeName);
+  var created = targetFolder.createFile(blob);
+  upsertMapEntry_(rootFolder, relPath, created.getId(), bytes.length);
+  return {
+    ok: true,
+    alreadyExists: false,
+    fileId: created.getId(),
+    relativePath: relPath,
+    name: created.getName(),
+    size: bytes.length
+  };
+}
+
+function handleSaveProcesso_(rootFolder, req) {
+  var safeName = sanitizePdfFilename_(req.fileName);
+  if (!safeName) {
+    return { ok: false, error: "Nome de arquivo PDF inválido." };
+  }
+  var bytes = decodeAndValidatePdfBase64_(req.dataBase64);
+
+  var mAno = String(rootFolder.getName() || "").match(/(20\d{2})/);
+  var ano = mAno ? mAno[1] : "2026";
+  var procFolderName = "PROCESSOS MONTADOS " + ano;
+  var procFolder = getOrCreateSubfolder_(rootFolder, procFolderName);
+
+  var finalName = safeName;
+  var stem = safeName.replace(/\.pdf$/i, "");
+  var ver = 2;
+  while (findSingleFile_(procFolder, finalName)) {
+    finalName = stem + "_v" + ver + ".pdf";
+    ver++;
+  }
+
+  var blob = Utilities.newBlob(bytes, "application/pdf", finalName);
+  var created = procFolder.createFile(blob);
+  var relPath = procFolderName + "/" + finalName;
+  upsertMapEntry_(rootFolder, relPath, created.getId(), bytes.length);
+  return {
+    ok: true,
+    fileId: created.getId(),
+    relativePath: relPath,
+    name: created.getName(),
+    size: bytes.length
+  };
+}
+
+function sanitizePdfFilename_(raw) {
+  var name = String(raw || "").trim().replace(/^.*[\/\\]/, "");
+  if (!name || name.indexOf("..") !== -1) return "";
+  name = name.replace(/[<>:"|?*\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "");
+  if (!/\.pdf$/i.test(name)) return "";
+  if (/^NE_\d{6}_\d{4}NE\d{6}_v\d+_\d{11}_/i.test(name)) return "";
+  return name;
+}
+
+function sanitizeFolderTitle_(raw) {
+  var s = String(raw || "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/^[\s.]+|[\s.]+$/g, "");
+  return s || "FORNECEDOR";
+}
+
+function decodeAndValidatePdfBase64_(b64) {
+  var s = String(b64 || "").trim();
+  if (!s) {
+    throw new Error("Conteúdo base64 do PDF ausente.");
+  }
+  var bytes = Utilities.base64Decode(s);
+  if (!bytes || bytes.length < 5) {
+    throw new Error("Arquivo PDF vazio ou inválido.");
+  }
+  if (bytes.length > MAX_BASE64_BYTES) {
+    throw new Error("Arquivo PDF excede o limite de 15 MB para envio via Apps Script.");
+  }
+  // %PDF- = [37, 80, 68, 70, 45]
+  if (bytes[0] !== 37 || bytes[1] !== 80 || bytes[2] !== 68 || bytes[3] !== 70 || bytes[4] !== 45) {
+    throw new Error("O arquivo enviado não possui cabeçalho %PDF- válido.");
+  }
+  return bytes;
+}
+
+function getOrCreateSubfolder_(parentFolder, name) {
+  var it = parentFolder.getFoldersByName(name);
+  if (it.hasNext()) return it.next();
+  return parentFolder.createFolder(name);
+}
+
+function findFolderByPrefix_(parentFolder, prefix) {
+  var subs = parentFolder.getFolders();
+  while (subs.hasNext()) {
+    var f = subs.next();
+    if (f.getName().indexOf(prefix) === 0) return f;
+  }
+  return null;
+}
+
+function upsertMapEntry_(rootFolder, relPath, fileId, size) {
+  var existingFile = findSingleFile_(rootFolder, MAP_FILENAME);
+  var payload = null;
+  if (existingFile) {
+    try {
+      payload = JSON.parse(existingFile.getBlob().getDataAsString("UTF-8"));
+    } catch (_ignored) {}
+  }
+  if (!payload || !payload.files) {
+    payload = loadOrBuildMap_(rootFolder, false);
+  }
+  payload.files[relPath] = { id: fileId, size: size };
+  payload.updatedAt = new Date().toISOString();
+  var content = JSON.stringify(payload);
+  if (existingFile) {
+    existingFile.setContent(content);
+  } else {
+    rootFolder.createFile(MAP_FILENAME, content, MimeType.PLAIN_TEXT);
   }
 }
 
@@ -238,25 +400,21 @@ function buildRestrictedMap_(databaseJson) {
 function isRestrictedPdf_(relPath, fileName, restrictedMap) {
   var name = String(fileName || "");
   var rel = String(relPath || "");
-  // 1. Bloqueio direto por padrão de CPF (11 dígitos) no nome do arquivo de NE
   if (/^NE_\d{6}_\d{4}NE\d{6}_v\d+_\d{11}_/i.test(name)) {
     return true;
   }
-  // 2. Bloqueio via chaves restritas (NE oficial, Requisição, Empenho GVA)
   var mNe = (rel + " " + name).match(/(160329|167329)_(\d{4}NE\d{6})/i);
   if (mNe && restrictedMap[(mNe[1] + ":" + mNe[2]).toUpperCase()]) {
     return true;
   }
-  // 3. Bloqueio via Processo Escaneado (pasta 160/167 + NE_<num>)
-  var mProc = rel.match(/^PROCESSOS ESCANEADOS 2026\/(160|167)[^\/]*\/.*NE_(\d+)/i);
+  var mProc = rel.match(/^PROCESSOS (?:ESCANEADOS|MONTADOS) (\d{4})\/(160|167)[^\/]*\/.*NE_(\d+)/i);
   if (mProc) {
-    var ugProc = mProc[1] + "329";
-    var numPad = ("000000" + parseInt(mProc[2], 10)).slice(-6);
-    if (restrictedMap[(ugProc + ":2026NE" + numPad).toUpperCase()]) {
+    var ugProc = mProc[2] + "329";
+    var numPad = ("000000" + parseInt(mProc[3], 10)).slice(-6);
+    if (restrictedMap[(ugProc + ":" + mProc[1] + "NE" + numPad).toUpperCase()]) {
       return true;
     }
   }
-  // 4. Bloqueio de NC nominativa com CPF
   var mNc = name.match(/^NC_(\d{6})_(\d{4}NC\d{6})_/i);
   if (mNc && restrictedMap[(mNc[1] + ":" + mNc[2]).toUpperCase()]) {
     return true;

@@ -37,6 +37,11 @@ export function buildSearchIndex(database) {
       ne.modalidade,
       ne.tipo_empenho,
       ne.situacao_rotulo,
+      ne.status_assinatura_rotulo,
+      ne.diex_label,
+      ne.data_requisicao_br,
+      ne.data_assinatura_od,
+      ne.certidoes_resumo?.status_rotulo,
       ne.ordenador,
       ne.responsavel,
       ne.minuta,
@@ -58,7 +63,7 @@ export function buildSearchIndex(database) {
       _sortStatus: normalizarTexto(ne.situacao_rotulo || ""),
       _sortDisp: null,
       _searchBlob: normalizarTexto(docParts.join(" ")),
-      _docSearch: normalizarTexto(`${ne.chave || ""} ${ne.numero || ""} ${String(ne.numero || "").padStart(6, "0")} ${ne.ug || ""}`),
+      _docSearch: normalizarTexto(`${ne.chave || ""} ${ne.numero || ""} ${String(ne.numero || "").padStart(6, "0")} ${ne.ug || ""} ${ne.diex_label || ""}`),
       _subNorm: (ne.subelementos || []).map((s) => normalizarTexto(s)),
       _empresaKey: ne.sigilo_lgpd ? "" : (ne.favorecido_doc_limpo || normalizarTexto(ne.favorecido_nome)),
       _empresaSearch: normalizarTexto(
@@ -167,7 +172,7 @@ export function createDefaultFilters() {
     dataAte: "",
     valMinReais: "",
     valMaxReais: "",
-    anexoFiltro: "", // com_pdf | com_processo | com_requisicao | com_saldo_nc | sigilo_lgpd | sem_pdf
+    anexoFiltro: "",
     sort: "date_desc",
   };
 }
@@ -186,6 +191,16 @@ function parseReaisToCentavos(str) {
   if (!Number.isFinite(n)) return null;
   return Math.round(n * 100);
 }
+
+const NE_ONLY_ANEXO_FILTERS = new Set([
+  "com_processo",
+  "com_requisicao",
+  "pendente_assinatura",
+  "assinada_sem_pdf",
+  "certidoes_ok",
+  "certidoes_pendentes",
+  "pronta_etapa2",
+]);
 
 export function applyFilters(index, filters) {
   const tokens = normalizarTexto(filters.query)
@@ -218,7 +233,7 @@ export function applyFilters(index, filters) {
   const fAnexo = filters.anexoFiltro;
 
   const hasNeOnlyFilters = Boolean(
-    fMod || fTipoEmp || fPregao || fSub || fAnexo === "com_processo" || fAnexo === "com_requisicao"
+    fMod || fTipoEmp || fPregao || fSub || NE_ONLY_ANEXO_FILTERS.has(fAnexo)
   );
   const hasNcOnlyFilters = Boolean(fEmit || fAnexo === "com_saldo_nc");
 
@@ -269,6 +284,16 @@ export function applyFilters(index, filters) {
       if (fAnexo === "sem_pdf" && ne.tem_pdf) continue;
       if (fAnexo === "com_processo" && !ne.tem_processo) continue;
       if (fAnexo === "com_requisicao" && !ne.tem_requisicao) continue;
+      if (fAnexo === "pendente_assinatura" && ne.status_assinatura !== "PENDENTE_ASSINATURA") continue;
+      if (fAnexo === "assinada_sem_pdf" && ne.status_assinatura !== "ASSINADA_SEM_PDF") continue;
+      if (fAnexo === "certidoes_ok" && ne.certidoes_resumo?.status !== "CONFORME_DATA_EXATA") continue;
+      if (
+        fAnexo === "certidoes_pendentes" &&
+        (ne.sigilo_lgpd || ne.favorecido_tipo !== "CNPJ" || ne.certidoes_resumo?.status === "CONFORME_DATA_EXATA")
+      ) {
+        continue;
+      }
+      if (fAnexo === "pronta_etapa2" && (!ne.tem_pdf || ne.sigilo_lgpd)) continue;
       matchedNes.push(ne);
     }
   }
@@ -333,6 +358,8 @@ export function applyFilters(index, filters) {
     qtdSigiloLgpd: qtdNesSigiloLgpd + qtdNcsSigiloLgpd,
     qtdNesSigiloLgpd,
     qtdNcsSigiloLgpd,
+    qtdPendentesAssinatura: matchedNes.filter((n) => n.status_assinatura === "PENDENTE_ASSINATURA").length,
+    qtdCertidoesOk: matchedNes.filter((n) => n.certidoes_resumo?.status === "CONFORME_DATA_EXATA").length,
     qtdComPdf: items.filter((it) => !it.sigilo_lgpd && (it.tem_pdf || (it.documentos && it.documentos.length > 0))).length,
     totalEmpenhadoC: matchedNes.reduce(
       (acc, n) => acc + (n.sigilo_lgpd || n.valor_atual_c === null ? 0 : Number(n.valor_atual_c || 0)),
