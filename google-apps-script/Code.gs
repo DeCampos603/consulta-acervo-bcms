@@ -52,8 +52,8 @@ function doGet() {
   return jsonOut_({
     ok: true,
     service: "BCMS Acervo Drive Bridge",
-    version: "1.2.0",
-    capabilities: { uploadCertidao: true, saveProcesso: true },
+    version: "1.3.0",
+    capabilities: { uploadCertidao: true, uploadRequisicao: true, saveProcesso: true },
     hint: "Use POST JSON (Content-Type: text/plain) com action e token."
   });
 }
@@ -91,7 +91,7 @@ function doPost(e) {
         tem_banco: Boolean(dbFile),
         atualizado_em: dbFile ? dbFile.getLastUpdated().toISOString() : null,
         arquivos_mapeados: Object.keys(mapObj.files || {}).length,
-        capabilities: { uploadCertidao: true, saveProcesso: true }
+        capabilities: { uploadCertidao: true, uploadRequisicao: true, saveProcesso: true }
       });
     }
 
@@ -114,7 +114,7 @@ function doPost(e) {
         database: databaseJson,
         fileMap: safeFileMap,
         mapUpdatedAt: mapData.updatedAt,
-        capabilities: { uploadCertidao: true, saveProcesso: true }
+        capabilities: { uploadCertidao: true, uploadRequisicao: true, saveProcesso: true }
       });
     }
 
@@ -194,6 +194,10 @@ function doPost(e) {
       return jsonOut_(handleUploadCertidao_(rootFolder, req));
     }
 
+    if (action === "upload_requisicao") {
+      return jsonOut_(handleUploadRequisicao_(rootFolder, req));
+    }
+
     if (action === "save_processo") {
       return jsonOut_(handleSaveProcesso_(rootFolder, req));
     }
@@ -246,6 +250,87 @@ function handleUploadCertidao_(rootFolder, req) {
     relativePath: relPath,
     name: created.getName(),
     size: bytes.length
+  };
+}
+
+function handleUploadRequisicao_(rootFolder, req) {
+  var safeName = sanitizePdfFilename_(req.fileName);
+  if (!safeName) {
+    return { ok: false, error: "Nome de arquivo PDF inválido." };
+  }
+  var bytes = decodeAndValidatePdfBase64_(req.dataBase64);
+
+  var reUgNe = /(160329|167329)_(\d{4}NE\d{6})/i;
+  var ugNorm = String(req.ug || "").trim();
+  if (!/^(160329|167329)$/.test(ugNorm)) {
+    var mFn = safeName.match(reUgNe);
+    if (mFn) ugNorm = mFn[1];
+  }
+  var neList = Array.isArray(req.neChaves) ? req.neChaves : [];
+  if (!/^(160329|167329)$/.test(ugNorm)) {
+    for (var i = 0; i < neList.length; i++) {
+      var mIt = String(neList[i] || "").match(reUgNe);
+      if (mIt) {
+        ugNorm = mIt[1];
+        break;
+      }
+    }
+  }
+  if (!/^(160329|167329)$/.test(ugNorm)) {
+    return { ok: false, error: "UG inválida para requisição (esperado 160329 ou 167329)." };
+  }
+
+  var nesNorm = [];
+  for (var j = 0; j < neList.length; j++) {
+    var mNe = String(neList[j] || "").toUpperCase().match(/(\d{4}NE\d{6})/);
+    if (mNe) {
+      var chave = ugNorm + "_" + mNe[1];
+      if (nesNorm.indexOf(chave) === -1) nesNorm.push(chave);
+    }
+  }
+  if (!nesNorm.length) {
+    var mFn2 = safeName.match(reUgNe);
+    if (mFn2) nesNorm.push(mFn2[1] + "_" + mFn2[2].toUpperCase());
+  }
+
+  var mAno = String(rootFolder.getName() || "").match(/(20\d{2})/);
+  var ano = mAno ? mAno[1] : "2026";
+  var reqBaseName = "REQUISICOES_REFORCO_ANULACAO_" + ano;
+  var reqBaseFolder = getOrCreateSubfolder_(rootFolder, reqBaseName);
+  var iniciaisFolder = getOrCreateSubfolder_(reqBaseFolder, "REQUISICOES_INICIAIS");
+
+  var baseName;
+  if (reUgNe.test(safeName)) {
+    baseName = safeName;
+  } else if (nesNorm.length) {
+    var primeiraNe = nesNorm[0].split("_")[1];
+    var sufixo = nesNorm.length > 1 ? "_+" + (nesNorm.length - 1) + "NEs" : "";
+    baseName = "Requisicao_Inicial_" + ugNorm + "_" + primeiraNe + sufixo + ".pdf";
+  } else {
+    var stemLimpo = safeName.replace(/\.pdf$/i, "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 40) || "Doc";
+    baseName = "Requisicao_Inicial_" + ugNorm + "_" + stemLimpo + ".pdf";
+  }
+
+  var finalName = baseName;
+  var stem = baseName.replace(/\.pdf$/i, "");
+  var ver = 2;
+  while (findSingleFile_(iniciaisFolder, finalName)) {
+    finalName = stem + "_v" + ver + ".pdf";
+    ver++;
+  }
+
+  var blob = Utilities.newBlob(bytes, "application/pdf", finalName);
+  var created = iniciaisFolder.createFile(blob);
+  var relPath = reqBaseName + "/REQUISICOES_INICIAIS/" + finalName;
+  upsertMapEntry_(rootFolder, relPath, created.getId(), bytes.length);
+  return {
+    ok: true,
+    fileId: created.getId(),
+    relativePath: relPath,
+    name: created.getName(),
+    size: bytes.length,
+    ug: ugNorm,
+    neChaves: nesNorm
   };
 }
 

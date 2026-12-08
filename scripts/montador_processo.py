@@ -339,6 +339,8 @@ def gerar_termo_abertura_pdf(
     signatario_posto: str = "Cap",
     signatario_cargo: str = "Presidente da Comissão Permanente de Licitações",
     brasao_path: Path | None = None,
+    aplicar_carimbo: bool = True,
+    numerar_carimbo: bool = True,
 ) -> bytes:
     """Gera Termo de Abertura datado da Requisição / DIEx."""
     doc = pymupdf.open()
@@ -379,6 +381,9 @@ def gerar_termo_abertura_pdf(
     w_cargo = _largura_texto(cargo, f_reg_path, 11.0, "tiro")
     pg.insert_text((cx - w_cargo / 2, y + 15), cargo, fontname=fn_reg, fontsize=11.0)
 
+    if aplicar_carimbo:
+        _aplicar_carimbo_pagina(pg, gerar_carimbo_png(1 if numerar_carimbo else None))
+
     out = doc.tobytes(deflate=True)
     doc.close()
     return out
@@ -390,6 +395,8 @@ def gerar_termo_encerramento_pdf(
     signatario_posto: str = "Cap",
     signatario_cargo: str = "Presidente da Comissão Permanente de Licitações",
     brasao_path: Path | None = None,
+    aplicar_carimbo: bool = True,
+    numero_folha: int | None = None,
 ) -> bytes:
     """Gera Termo de Encerramento datado da assinatura do empenho pelo Ordenador de Despesa."""
     doc = pymupdf.open()
@@ -434,6 +441,9 @@ def gerar_termo_encerramento_pdf(
     pg.insert_text((cx - w_ass / 2, y), assin, fontname=fn_bold, fontsize=11.0)
     w_cargo = _largura_texto(cargo, f_reg_path, 11.0, "tiro")
     pg.insert_text((cx - w_cargo / 2, y + 15), cargo, fontname=fn_reg, fontsize=11.0)
+
+    if aplicar_carimbo:
+        _aplicar_carimbo_pagina(pg, gerar_carimbo_png(numero_folha))
 
     out = doc.tobytes(deflate=True)
     doc.close()
@@ -492,8 +502,8 @@ def _pil_fonte(caminho: Path, tam: int):
         return ImageFont.load_default()
 
 
-def gerar_carimbo_png(numero: int | None, rubrica_path: Path | None = None, px: int = 480) -> bytes:
-    """Gera carimbo circular PNG transparente com 'Fls. NN' e rubrica opcional."""
+def gerar_carimbo_png(numero: int | None = None, rubrica_path: Path | None = None, px: int = 480) -> bytes:
+    """Gera carimbo circular PNG transparente com 'Fls. NN' (ou linha em branco) e espaço em branco para rubrica manual."""
     escala = 4
     S = px * escala
     tinta = (28, 38, 92, 255)
@@ -538,18 +548,8 @@ def gerar_carimbo_png(numero: int | None, rubrica_path: Path | None = None, px: 
         f_num = _pil_fonte(F_MANUSCRITO, int(S * 0.17))
         d.text((c + S * 0.06, y1 - S * 0.005), f"{numero:02d}", font=f_num, fill=caneta, anchor="ms")
 
-    if rubrica_path and Path(rubrica_path).is_file():
-        rb = Image.open(rubrica_path).convert("RGBA")
-        cinza = np.asarray(rb.convert("L"), dtype=np.float32)
-        alfa = np.clip((235 - cinza) * 2.2, 0, 255) * (np.asarray(rb)[:, :, 3] / 255.0)
-        rgba = np.zeros((*cinza.shape, 4), dtype=np.uint8)
-        rgba[..., :3] = caneta[:3]
-        rgba[..., 3] = alfa.astype(np.uint8)
-        rb = Image.fromarray(rgba)
-        caixa_w, caixa_h = S * 0.5, S * 0.2
-        k = min(caixa_w / rb.width, caixa_h / rb.height)
-        rb = rb.resize((max(1, int(rb.width * k)), max(1, int(rb.height * k))), Image.LANCZOS)
-        img.alpha_composite(rb, (int(c + S * 0.01 - rb.width / 2), int(y2 - rb.height * 0.85)))
+    # Linha inferior permanece intencionalmente em branco para rubrica manual
+    _ = rubrica_path
 
     img = img.rotate(-6, resample=Image.BICUBIC).resize((px, px), Image.LANCZOS)
     a = np.asarray(img).copy()
@@ -573,6 +573,7 @@ def _aplicar_carimbo_pagina(page: pymupdf.Page, png_bytes: bytes) -> None:
 class PecaMontagem:
     rotulo: str
     pdf_bytes: bytes
+    pular_carimbo: bool = False
 
 
 def montar_processo_completo(
@@ -580,10 +581,13 @@ def montar_processo_completo(
     pecas: list[PecaMontagem],
     incluir_indice: bool = True,
     aplicar_carimbo: bool = True,
+    numerar_carimbo: bool = True,
+    reservar_folhas_requisicao: int = 0,
     rubrica_path: Path | None = None,
     brasao_path: Path | None = None,
 ) -> dict:
     """Monta processo digital unificado, calcula índice pelas páginas reais e carimba folhas."""
+    _ = rubrica_path
     out = pymupdf.open()
     tem_capa = capa_bytes is not None
     if capa_bytes is not None:
@@ -594,6 +598,26 @@ def montar_processo_completo(
     folha_atual = 0
     ordem = 0
     paginas_carimbar: list[tuple[int, int]] = []  # (idx_pagina_out, numero_folha)
+
+    reserva_qtd = max(0, min(50, int(reservar_folhas_requisicao or 0)))
+    tem_peca_req = any(p.rotulo == "Requisição" and len(p.pdf_bytes) > 0 for p in pecas)
+    tem_termo_abert = any(p.rotulo == "Termo de Abertura" and len(p.pdf_bytes) > 0 for p in pecas)
+    reserva_aplicada = False
+
+    def _aplicar_reserva() -> None:
+        nonlocal folha_atual, ordem, reserva_aplicada
+        if reserva_aplicada or tem_peca_req or reserva_qtd <= 0:
+            return
+        reserva_aplicada = True
+        r_ini = folha_atual + 1
+        folha_atual += reserva_qtd
+        r_fim = folha_atual
+        ordem += 1
+        faixa_r = f"{r_ini:02d}" if r_ini == r_fim else f"{r_ini:02d}–{r_fim:02d}"
+        itens_indice.append((ordem, "Requisição", faixa_r))
+
+    if not tem_termo_abert:
+        _aplicar_reserva()
 
     for peca in pecas:
         with pymupdf.open(stream=peca.pdf_bytes, filetype="pdf") as src:
@@ -606,7 +630,8 @@ def montar_processo_completo(
         fl_fim = folha_atual + qtd
         for k in range(qtd):
             folha_atual += 1
-            paginas_carimbar.append((ini_idx + k, folha_atual))
+            if not peca.pular_carimbo:
+                paginas_carimbar.append((ini_idx + k, folha_atual))
         ordem += 1
         faixa = f"{fl_ini:02d}" if fl_ini == fl_fim else f"{fl_ini:02d}–{fl_fim:02d}"
         if itens_indice and itens_indice[-1][1] == peca.rotulo:
@@ -616,10 +641,14 @@ def montar_processo_completo(
             ordem -= 1
         else:
             itens_indice.append((ordem, peca.rotulo, faixa))
+        if peca.rotulo == "Termo de Abertura":
+            _aplicar_reserva()
 
-    if aplicar_carimbo:
+    if aplicar_carimbo and paginas_carimbar:
+        carimbo_branco = None if numerar_carimbo else gerar_carimbo_png(None)
         for pg_idx, fl_num in paginas_carimbar:
-            _aplicar_carimbo_pagina(out[pg_idx], gerar_carimbo_png(fl_num, rubrica_path))
+            png_bytes = gerar_carimbo_png(fl_num) if numerar_carimbo else carimbo_branco
+            _aplicar_carimbo_pagina(out[pg_idx], png_bytes)
 
     if incluir_indice and itens_indice:
         idx_bytes = gerar_indice_pdf(itens_indice, brasao_path=brasao_path)

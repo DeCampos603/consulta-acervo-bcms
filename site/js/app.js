@@ -39,6 +39,7 @@ const STORAGE_KEYS = {
   oauthFolder: "bcms_oauth_folder",
   procSignatario: "bcms_proc_signatario",
   procCarimbo: "bcms_proc_carimbo_ativo",
+  procCarimboNum: "bcms_proc_carimbo_num",
   procDraftSession: "bcms_proc_draft_v1",
 };
 
@@ -60,10 +61,13 @@ const state = {
   toastTimer: null,
   lastTriggerEl: null,
   brasaoBytes: null,
-  rubricaImg: null,
   proc: {
     stage: "etapa1", // etapa1 | etapa2
-    carimboAtivo: false,
+    carimboAtivo: true,
+    carimboNumerar: true,
+    reqModo: "sem_req", // sem_req | com_req
+    reservarFolhasReq: 0,
+    pularCarimboReq: false,
     neIds: [],
     capaCodigo: "",
     capaCodigoEditadoManual: false,
@@ -1805,39 +1809,6 @@ async function ensureBrasaoBytes() {
   return null;
 }
 
-async function ensureDefaultRubrica() {
-  if (state.rubricaImg) return state.rubricaImg;
-  if (state.provider?.fetchRubricaPng) {
-    const blob = await state.provider.fetchRubricaPng();
-    if (blob) {
-      const img = await loadImageFromBlob(blob);
-      if (img) {
-        state.rubricaImg = img;
-        const st = $("proc-rubrica-status");
-        if (st) st.textContent = "Rubrica padrão carregada do acervo.";
-        return img;
-      }
-    }
-  }
-  return null;
-}
-
-function loadImageFromBlob(blob) {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(null);
-    };
-    img.src = url;
-  });
-}
-
 function loadSavedSignatario() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.procSignatario);
@@ -1848,7 +1819,9 @@ function loadSavedSignatario() {
       if (obj.sigCargo) state.proc.sigCargo = obj.sigCargo;
     }
     const car = localStorage.getItem(STORAGE_KEYS.procCarimbo);
-    state.proc.carimboAtivo = car === "1";
+    state.proc.carimboAtivo = car === null ? true : car === "1";
+    const carNum = localStorage.getItem(STORAGE_KEYS.procCarimboNum);
+    state.proc.carimboNumerar = carNum === null ? true : carNum === "1";
   } catch {}
 }
 
@@ -1879,6 +1852,9 @@ function saveProcessDraftSession() {
         dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
         objeto: state.proc.objeto,
         fundamento: state.proc.fundamento,
+        reqModo: state.proc.reqModo,
+        reservarFolhasReq: state.proc.reservarFolhasReq,
+        pularCarimboReq: state.proc.pularCarimboReq,
       })
     );
   } catch {}
@@ -1890,12 +1866,64 @@ function setCarimboAtivo(ativo) {
   if (btn) {
     btn.setAttribute("aria-pressed", state.proc.carimboAtivo ? "true" : "false");
     btn.textContent = state.proc.carimboAtivo
-      ? "Carimbo Digital (Fls.): ATIVADO"
-      : "Carimbo Digital (Fls.): DESATIVADO";
+      ? "Carimbo Fls.: ATIVADO"
+      : "Carimbo Fls.: DESATIVADO";
+  }
+  const btnNum = $("btn-toggle-carimbo-num");
+  if (btnNum) {
+    btnNum.disabled = !state.proc.carimboAtivo;
   }
   try {
     localStorage.setItem(STORAGE_KEYS.procCarimbo, state.proc.carimboAtivo ? "1" : "0");
   } catch {}
+}
+
+function setCarimboNumerar(numerar) {
+  state.proc.carimboNumerar = Boolean(numerar);
+  const btnNum = $("btn-toggle-carimbo-num");
+  if (btnNum) {
+    btnNum.setAttribute("aria-pressed", state.proc.carimboNumerar ? "true" : "false");
+    btnNum.textContent = state.proc.carimboNumerar
+      ? "Nº no Carimbo: Automático"
+      : "Nº no Carimbo: Em branco";
+    btnNum.disabled = !state.proc.carimboAtivo;
+  }
+  try {
+    localStorage.setItem(STORAGE_KEYS.procCarimboNum, state.proc.carimboNumerar ? "1" : "0");
+  } catch {}
+}
+
+function renderProcessRequisitionUI() {
+  const reqPecas = (state.proc.pecas || []).filter((p) => p.key === "requisicao" && p.include);
+  const isComReq = state.proc.reqModo === "com_req";
+  const b1 = $("btn-req-case-1");
+  const b2 = $("btn-req-case-2");
+  if (b1) b1.classList.toggle("is-active", !isComReq);
+  if (b2) b2.classList.toggle("is-active", isComReq);
+  $("proc-req-case-1-box")?.classList.toggle("hidden", isComReq);
+  $("proc-req-case-2-box")?.classList.toggle("hidden", !isComReq);
+
+  const inpRes = $("proc-req-reservar-folhas");
+  if (inpRes) inpRes.value = String(state.proc.reservarFolhasReq || 0);
+  const chkSkip = $("chk-proc-skip-stamp-req");
+  if (chkSkip) chkSkip.checked = Boolean(state.proc.pularCarimboReq);
+
+  const stEl = $("proc-req-upload-status");
+  if (stEl) {
+    if (reqPecas.length) {
+      const nomes = reqPecas.map((p) => p.doc?.nome_arquivo || p.nomeArquivo || "Requisição").join(", ");
+      stEl.textContent = `Anexada (${reqPecas.length}): ${nomes}`;
+    } else {
+      stEl.textContent = "Nenhuma requisição escaneada anexada ainda.";
+    }
+  }
+}
+
+function setReqModo(modo) {
+  state.proc.reqModo = modo === "com_req" ? "com_req" : "sem_req";
+  renderProcessRequisitionUI();
+  renderProcessAlerts();
+  saveProcessDraftSession();
 }
 
 function setProcessStage(stage) {
@@ -1937,6 +1965,10 @@ function inferirDadosDasNes(neList) {
   state.proc.objeto = objSug;
   state.proc.capaCodigo = "";
   state.proc.capaCodigoEditadoManual = false;
+  const temReqAcervo = neList.some((n) => (n.documentos || []).some((d) => d.tipo === "requisicao"));
+  state.proc.reqModo = temReqAcervo ? "com_req" : "sem_req";
+  state.proc.reservarFolhasReq = 0;
+  state.proc.pularCarimboReq = false;
 
   // Tentar restaurar rascunho da mesma combinação de NEs se houver
   try {
@@ -1956,6 +1988,13 @@ function inferirDadosDasNes(neList) {
         if (typeof draft.capaCodigoEditadoManual === "boolean") {
           state.proc.capaCodigoEditadoManual = draft.capaCodigoEditadoManual;
         }
+        if (draft.reqModo) state.proc.reqModo = draft.reqModo;
+        if (Number.isFinite(Number(draft.reservarFolhasReq))) {
+          state.proc.reservarFolhasReq = Math.max(0, Math.min(50, Number(draft.reservarFolhasReq)));
+        }
+        if (typeof draft.pularCarimboReq === "boolean") {
+          state.proc.pularCarimboReq = draft.pularCarimboReq;
+        }
       }
     }
   } catch {}
@@ -1964,6 +2003,8 @@ function inferirDadosDasNes(neList) {
 function rebuildProcessPiecesPreservingLocal() {
   const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
   const localExtras = state.proc.pecas.filter((p) => p.origem === "local");
+  const localReqs = localExtras.filter((p) => p.key === "requisicao");
+  const localOthers = localExtras.filter((p) => p.key !== "requisicao");
   const isEtapa2 = state.proc.stage === "etapa2";
 
   const pecas = [
@@ -1990,6 +2031,9 @@ function rebuildProcessPiecesPreservingLocal() {
       }
     }
   }
+  for (const lr of localReqs) {
+    pecas.push(lr);
+  }
 
   // Notas de Crédito vinculadas
   const ncsAdicionadas = new Set();
@@ -2014,8 +2058,8 @@ function rebuildProcessPiecesPreservingLocal() {
     }
   }
 
-  // Extras locais arrastados/anexados pelo operador (Requisição/Despacho/BAR/Certidões)
-  for (const ex of localExtras) {
+  // Demais extras locais arrastados/anexados pelo operador (Despacho/BAR/Certidões)
+  for (const ex of localOthers) {
     pecas.push(ex);
   }
 
@@ -2095,6 +2139,10 @@ function renderProcessAlerts() {
   }
   if (!hasAnyNePdf && state.proc.stage === "etapa2") {
     avisos.push("Etapa 2 selecionada sem PDF de Nota de Empenho no acervo.");
+  }
+  const temReqIncluida = (state.proc.pecas || []).some((p) => p.key === "requisicao" && p.include);
+  if (state.proc.reqModo === "com_req" && !temReqIncluida) {
+    avisos.push("Caso 2 selecionado: anexe a Requisição assinada escaneada (PDF) na Seção 3.");
   }
   for (const ne of nes) {
     if (ne.favorecido_tipo === "CNPJ") {
@@ -2312,9 +2360,11 @@ async function openProcessModal(neIds, triggerEl = null) {
   inferirDadosDasNes(nes);
   rebuildProcessPiecesPreservingLocal();
   setCarimboAtivo(state.proc.carimboAtivo);
+  setCarimboNumerar(state.proc.carimboNumerar);
   setProcessStage(state.proc.stage);
   renderProcessNesAndInputs();
   renderProcessPieces();
+  renderProcessRequisitionUI();
   renderProcessAlerts();
 
   revokeProcessOutputUrl();
@@ -2332,7 +2382,6 @@ async function openProcessModal(neIds, triggerEl = null) {
 
   $("process-modal").classList.remove("hidden");
   document.body.style.overflow = "hidden";
-  ensureDefaultRubrica();
 }
 
 function closeProcessModal() {
@@ -2455,6 +2504,76 @@ async function handleCertidoesUpload(files, cnpj, razaoSocial, targetNeIds = [])
   }
 }
 
+function registrarRequisicaoEmMemoria(res, targetNeIds = []) {
+  if (!res?.caminho_relativo || !state.index) return;
+  for (const id of targetNeIds) {
+    const ne = state.index.neMap.get(id);
+    if (!ne) continue;
+    ne.documentos = ne.documentos || [];
+    if (!ne.documentos.some((d) => d.caminho_relativo === res.caminho_relativo)) {
+      ne.documentos.push({
+        tipo: "requisicao",
+        rotulo: "Requisição / DIEx Inicial",
+        caminho_relativo: res.caminho_relativo,
+        nome_arquivo: res.nome_arquivo,
+        tamanho_bytes: res.tamanho_bytes || 0,
+      });
+    }
+    ne.tem_requisicao = true;
+  }
+}
+
+async function handleRequisicaoUpload(file, targetNeIds = []) {
+  if (!file) return;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const nes = targetNeIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+  const ug = nes[0]?.ug || "160329";
+  const neChaves = nes.map((n) => n.chave).filter(Boolean);
+  const canRemote = Boolean(state.provider?.supportsUploadRequisicao);
+
+  if (canRemote) {
+    try {
+      const res = await state.provider.uploadRequisicao({
+        ug,
+        neChaves,
+        fileName: file.name,
+        bytes,
+      });
+      registrarRequisicaoEmMemoria(res, targetNeIds);
+      state.proc.reqModo = "com_req";
+      rebuildProcessPiecesPreservingLocal();
+      renderProcessPieces();
+      renderProcessRequisitionUI();
+      renderProcessAlerts();
+      saveProcessDraftSession();
+      showToast(`Requisição salva no Acervo: ${res.nome_arquivo}`);
+      recomputeAndRender();
+      return;
+    } catch (err) {
+      showToast(`Erro ao enviar requisição ao Acervo (${err?.message || err}). Mantida na sessão local.`, 6000);
+    }
+  }
+
+  const nova = {
+    uid: `local_req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    key: "requisicao",
+    rotulo: "Requisição",
+    origem: "local",
+    bytes,
+    nomeArquivo: file.name,
+    include: true,
+    sub: `${file.name} (anexo local na sessão)`,
+  };
+  state.proc.pecas.push(nova);
+  state.proc.reqModo = "com_req";
+  rebuildProcessPiecesPreservingLocal();
+  renderProcessPieces();
+  renderProcessRequisitionUI();
+  renderProcessAlerts();
+  saveProcessDraftSession();
+  showToast(`Requisição anexada ao processo atual: ${file.name}`);
+}
+
 function syncProcInputsToState() {
   const capaVal = $("proc-capa-codigo").value.trim();
   if (capaVal !== state.proc.capaCodigo) {
@@ -2511,6 +2630,31 @@ function wireProcessModalEvents() {
     setCarimboAtivo(!state.proc.carimboAtivo);
   });
 
+  $("btn-toggle-carimbo-num").addEventListener("click", () => {
+    setCarimboNumerar(!state.proc.carimboNumerar);
+  });
+
+  $("btn-req-case-1").addEventListener("click", () => setReqModo("sem_req"));
+  $("btn-req-case-2").addEventListener("click", () => setReqModo("com_req"));
+
+  $("proc-req-reservar-folhas").addEventListener("input", () => {
+    const val = Math.max(0, Math.min(50, Number($("proc-req-reservar-folhas").value) || 0));
+    state.proc.reservarFolhasReq = val;
+    saveProcessDraftSession();
+  });
+
+  $("chk-proc-skip-stamp-req").addEventListener("change", (e) => {
+    state.proc.pularCarimboReq = Boolean(e.target.checked);
+    saveProcessDraftSession();
+  });
+
+  $("input-proc-upload-req").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await handleRequisicaoUpload(file, state.proc.neIds);
+  });
+
   [
     "proc-capa-codigo",
     "proc-data-req",
@@ -2538,18 +2682,6 @@ function wireProcessModalEvents() {
     $("btn-proc-compact-capa").textContent =
       state.proc.capaCodigo === codCompacto ? "Lista Completa" : "Compactar";
     saveProcessDraftSession();
-  });
-
-  $("input-proc-rubrica").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const img = await loadImageFromBlob(file);
-    if (img) {
-      state.rubricaImg = img;
-      $("proc-rubrica-status").textContent = `Rubrica carregada: ${file.name}`;
-    } else {
-      showToast("Não foi possível carregar a imagem da rubrica.");
-    }
   });
 
   $("proc-nes-chips").addEventListener("click", (e) => {
@@ -2735,7 +2867,11 @@ function wireProcessModalEvents() {
           signatarioPosto: state.proc.sigPosto,
           signatarioCargo: state.proc.sigCargo,
         },
-        await ensureBrasaoBytes()
+        await ensureBrasaoBytes(),
+        {
+          aplicarCarimbo: state.proc.carimboAtivo,
+          numerarCarimbo: state.proc.carimboNumerar,
+        }
       );
       showProcessPdfPreview(bytes, nomeArquivoProcessoGerado("TERMO_ABERTURA"));
     } catch (err) {
@@ -2761,7 +2897,11 @@ function wireProcessModalEvents() {
           signatarioPosto: state.proc.sigPosto,
           signatarioCargo: state.proc.sigCargo,
         },
-        await ensureBrasaoBytes()
+        await ensureBrasaoBytes(),
+        {
+          aplicarCarimbo: state.proc.carimboAtivo,
+          numeroFolha: null,
+        }
       );
       showProcessPdfPreview(bytes, nomeArquivoProcessoGerado("TERMO_ENCERRAMENTO"));
     } catch (err) {
@@ -2787,7 +2927,8 @@ function wireProcessModalEvents() {
         capaBytes: null,
         pecas: resolved,
         incluirIndice: false,
-        aplicarCarimbo: false,
+        aplicarCarimbo: state.proc.carimboAtivo,
+        numerarCarimbo: false,
         onProgress: setProgress,
       });
       showProcessPdfPreview(res.bytes, nomeArquivoProcessoGerado("CERTIDOES"));
@@ -2805,8 +2946,23 @@ function wireProcessModalEvents() {
       const brasao = await ensureBrasaoBytes();
       const itens = [];
       let folha = 0;
-      for (const p of state.proc.pecas) {
-        if (!p.include || p.key === "capa" || p.key === "indice") continue;
+      const ativas = state.proc.pecas.filter((p) => p.include && p.key !== "capa" && p.key !== "indice");
+      const temReqAtiva = ativas.some((p) => p.key === "requisicao");
+      const temAbertAtiva = ativas.some((p) => p.key === "abertura");
+      const reservaQtd = state.proc.reqModo === "sem_req" ? Math.max(0, Math.min(50, Number(state.proc.reservarFolhasReq) || 0)) : 0;
+      let reservaAplicada = false;
+      const aplicarRes = () => {
+        if (reservaAplicada || temReqAtiva || reservaQtd <= 0) return;
+        reservaAplicada = true;
+        const rIni = folha + 1;
+        folha += reservaQtd;
+        const rFim = folha;
+        const rFaixa = rIni === rFim ? String(rIni).padStart(2, "0") : `${String(rIni).padStart(2, "0")}–${String(rFim).padStart(2, "0")}`;
+        itens.push({ ordem: itens.length + 1, documento: "Requisição", paginas: rFaixa });
+      };
+      if (!temAbertAtiva) aplicarRes();
+
+      for (const p of ativas) {
         let qtd = 1;
         if (p.origem === "acervo" || p.origem === "local") {
           const b = await fetchPecaBytes(p);
@@ -2823,6 +2979,7 @@ function wireProcessModalEvents() {
         } else {
           itens.push({ ordem: itens.length + 1, documento: p.rotulo, paginas: faixa });
         }
+        if (p.key === "abertura") aplicarRes();
       }
       const idxBytes = await gerarIndicePdf(itens, brasao);
       showProcessPdfPreview(idxBytes, nomeArquivoProcessoGerado("INDICE"), itens, folha);
@@ -2855,7 +3012,6 @@ function wireProcessModalEvents() {
 
     try {
       const brasao = await ensureBrasaoBytes();
-      const rubrica = state.proc.carimboAtivo ? await ensureDefaultRubrica() : null;
       let capaBytes = null;
       if (incCapa) {
         setProgress("Gerando Capa de Processo...");
@@ -2883,9 +3039,10 @@ function wireProcessModalEvents() {
               signatarioPosto: state.proc.sigPosto,
               signatarioCargo: state.proc.sigCargo,
             },
-            brasao
+            brasao,
+            { aplicarCarimbo: false }
           );
-          pecasResolvidas.push({ rotulo: p.rotulo, bytes: abBytes });
+          pecasResolvidas.push({ rotulo: p.rotulo, bytes: abBytes, pularCarimbo: false });
         } else if (p.key === "encerramento") {
           setProgress("Gerando Termo de Encerramento...");
           const encBytes = await gerarTermoEncerramentoPdf(
@@ -2895,13 +3052,20 @@ function wireProcessModalEvents() {
               signatarioPosto: state.proc.sigPosto,
               signatarioCargo: state.proc.sigCargo,
             },
-            brasao
+            brasao,
+            { aplicarCarimbo: false }
           );
-          pecasResolvidas.push({ rotulo: p.rotulo, bytes: encBytes });
+          pecasResolvidas.push({ rotulo: p.rotulo, bytes: encBytes, pularCarimbo: false });
         } else {
           setProgress(`Carregando ${p.rotulo}...`);
           const b = await fetchPecaBytes(p);
-          if (b) pecasResolvidas.push({ rotulo: p.rotulo, bytes: b });
+          if (b) {
+            pecasResolvidas.push({
+              rotulo: p.rotulo,
+              bytes: b,
+              pularCarimbo: p.key === "requisicao" && Boolean(state.proc.pularCarimboReq),
+            });
+          }
         }
       }
 
@@ -2910,11 +3074,12 @@ function wireProcessModalEvents() {
         pecas: pecasResolvidas,
         incluirIndice: incIndice,
         aplicarCarimbo: state.proc.carimboAtivo,
-        rubricaImg: rubrica,
+        numerarCarimbo: state.proc.carimboNumerar,
+        reservarFolhasRequisicao: state.proc.reqModo === "sem_req" ? state.proc.reservarFolhasReq : 0,
         brasaoBytes: brasao,
         onProgress: setProgress,
       });
-      showProcessPdfPreview(res.bytes, nomeArquivoProcessoGerado(), res.indice, res.totalFolhas);
+      showProcessPdfPreview(res.bytes, nomeArquivoProcessoGerado(), res.itensIndice, res.totalFolhas);
       showToast(`Processo montado (${res.totalPaginas} pág., ${res.totalFolhas} folha(s) numeradas)!`);
     } catch (err) {
       showToast(`Erro ao montar processo: ${err?.message || err}`, 6000);

@@ -1579,6 +1579,73 @@ th[aria-sort="descending"] .sort-ind {
   color: var(--text-secondary);
 }
 
+.stamp-toggle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.proc-req-mode-box {
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proc-req-case-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 6px;
+}
+
+.proc-req-case-btn {
+  justify-content: center;
+  text-align: center;
+  font-weight: 600;
+}
+
+.proc-req-case-btn.is-active {
+  background: var(--accent-blue-solid);
+  border-color: var(--accent-blue-solid);
+  color: #ffffff;
+}
+
+.proc-req-subbox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.proc-req-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-xs);
+}
+
+.proc-req-num-input {
+  width: 72px;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.proc-req-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
 .section-head-inline {
   display: flex;
   flex-wrap: wrap;

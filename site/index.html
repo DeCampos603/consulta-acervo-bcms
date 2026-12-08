@@ -7,8 +7,8 @@
   <meta name="description" content="Sistema institucional de consulta, pesquisa e download de Notas de Empenho (NE), Notas de Crédito (NC), Requisições e Processos Escaneados do BCMS — conectado ao Google Drive privado.">
   <title>Acervo Digital SIAFI — Consulta de Empenhos e Créditos · BCMS</title>
   <link rel="icon" type="image/png" href="assets/BCMS.png">
-  <link rel="stylesheet" href="design-tokens.css?v=20261208">
-  <link rel="stylesheet" href="styles.css?v=20261208">
+  <link rel="stylesheet" href="design-tokens.css?v=20261208b">
+  <link rel="stylesheet" href="styles.css?v=20261208b">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Pular para o conteúdo principal</a>
@@ -599,8 +599,11 @@
               Etapa 2 · Processo Completo
             </button>
           </div>
-          <button id="btn-toggle-carimbo" type="button" class="btn btn-sm stamp-toggle-btn" aria-pressed="false" title="Ativar ou desativar o carimbo digital Fls. NN no canto superior direito das folhas">
-            Carimbo Digital (Fls.): DESATIVADO
+          <button id="btn-toggle-carimbo" type="button" class="btn btn-sm stamp-toggle-btn" aria-pressed="true" title="Ativar ou desativar o carimbo circular Fls. no canto superior direito das folhas (sempre com espaço em branco para rubrica à mão)">
+            Carimbo Fls.: ATIVADO
+          </button>
+          <button id="btn-toggle-carimbo-num" type="button" class="btn btn-sm stamp-toggle-btn" aria-pressed="true" title="Alterna entre numeração automática (Fls. 01, 02...) ou linha em branco (Fls. ___) para preenchimento manual">
+            Nº no Carimbo: Automático
           </button>
           <button id="btn-proc-close" type="button" class="btn btn-sm btn-primary" aria-label="Fechar montador (Esc)">Fechar (Esc)</button>
         </div>
@@ -652,7 +655,7 @@
               <input id="proc-fundamento" type="text" value="Fundamentada na Lei 14.133/2021.">
             </div>
             <details class="guide-details">
-              <summary>Signatário dos Termos e Rubrica Opcional do Carimbo</summary>
+              <summary>Signatário dos Termos (Abertura e Encerramento)</summary>
               <div class="kv-grid" style="margin-top: 10px;">
                 <div class="field">
                   <label for="proc-sig-nome">Nome do Signatário</label>
@@ -667,20 +670,44 @@
                   <input id="proc-sig-cargo" type="text">
                 </div>
               </div>
-              <div class="field" style="margin-top: 10px;">
-                <label for="input-proc-rubrica">Rubrica opcional para o carimbo (.PNG transparente)</label>
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                  <input id="input-proc-rubrica" type="file" accept="image/png" style="flex:1;">
-                  <span id="proc-rubrica-status" class="hint">Sem rubrica (só Fls. NN).</span>
-                </div>
-              </div>
+              <p class="hint" style="margin-top: 8px;">O carimbo circular sempre deixa a linha de rubrica em branco para assinatura manual após a impressão.</p>
             </details>
           </section>
 
           <section class="detail-section">
             <div class="section-head-inline">
-              <h3>3. Peças e Certidões do Processo</h3>
-              <span class="hint">Capa e Índice não recebem número; Termo de Abertura = Fl. 01.</span>
+              <h3>3. Requisição Assinada, Peças e Certidões</h3>
+              <span class="hint">Capa e Índice não recebem carimbo; Termo de Abertura = Fl. 01.</span>
+            </div>
+            <div class="proc-req-mode-box">
+              <div class="proc-req-case-tabs" role="group" aria-label="Situação da Requisição">
+                <button id="btn-req-case-1" type="button" class="btn btn-sm proc-req-case-btn is-active">
+                  1. Sem requisição assinada (para assinatura)
+                </button>
+                <button id="btn-req-case-2" type="button" class="btn btn-sm proc-req-case-btn">
+                  2. Com requisição já assinada (anexar PDF)
+                </button>
+              </div>
+              <div id="proc-req-case-1-box" class="proc-req-subbox">
+                <div class="proc-req-subrow">
+                  <label for="proc-req-reservar-folhas">Reservar folhas no Índice para a Requisição física (ex: 1 ou 2 págs.):</label>
+                  <input id="proc-req-reservar-folhas" type="number" min="0" max="50" value="0" class="proc-req-num-input">
+                </div>
+                <span class="hint">Se reservar páginas, o Índice marcará a faixa da Requisição após o Termo de Abertura e numerará NC, Certidões e NE na sequência real (sem inserir páginas em branco no PDF).</span>
+              </div>
+              <div id="proc-req-case-2-box" class="proc-req-subbox hidden">
+                <div class="proc-req-subrow">
+                  <label class="btn btn-sm btn-primary" for="input-proc-upload-req" style="cursor:pointer;">
+                    + Anexar Requisição Assinada Escaneada (PDF)
+                  </label>
+                  <input id="input-proc-upload-req" type="file" accept="application/pdf" class="sr-only">
+                  <span id="proc-req-upload-status" class="hint">Nenhuma requisição escaneada anexada ainda.</span>
+                </div>
+                <label class="proc-req-check">
+                  <input id="chk-proc-skip-stamp-req" type="checkbox">
+                  <span>Pular carimbo na Requisição escaneada (caso o PDF já possua carimbo físico)</span>
+                </label>
+              </div>
             </div>
             <div id="proc-certs-summary" class="proc-certs-summary"></div>
             <div class="proc-upload-bar">
@@ -732,6 +759,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="js/vendor/pdf-lib.min.js?v=1.17.1"></script>
-  <script type="module" src="js/app.js?v=20261208"></script>
+  <script type="module" src="js/app.js?v=20261208b"></script>
 </body>
 </html>

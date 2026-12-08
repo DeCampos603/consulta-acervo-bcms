@@ -378,7 +378,8 @@ export async function gerarCapaPdf({ ug, numerosNe, codigoCapa = "", objeto, fun
 
 export async function gerarTermoAberturaPdf(
   { dataRequisicaoIso, signatarioNome, signatarioPosto, signatarioCargo },
-  brasaoBytes
+  brasaoBytes,
+  { aplicarCarimbo = true, numerarCarimbo = true } = {}
 ) {
   const { PDFDocument, rgb } = getPdfLib();
   const doc = await PDFDocument.create();
@@ -432,12 +433,19 @@ export async function gerarTermoAberturaPdf(
   const wc = fontReg.widthOfTextAtSize(cargo, 11);
   page.drawText(cargo, { x: cx - wc / 2, y: A4_H - yTop - 15, size: 11, font: fontReg, color: rgb(0, 0, 0) });
 
+  if (aplicarCarimbo) {
+    const carimboPng = await gerarCarimboPngBytes(numerarCarimbo ? 1 : null);
+    const imgEmbed = await doc.embedPng(carimboPng);
+    drawCarimboOnRotatedPage(page, imgEmbed);
+  }
+
   return await doc.save();
 }
 
 export async function gerarTermoEncerramentoPdf(
   { dataAssinaturaOdIso, signatarioNome, signatarioPosto, signatarioCargo },
-  brasaoBytes
+  brasaoBytes,
+  { aplicarCarimbo = true, numeroFolha = null } = {}
 ) {
   const { PDFDocument, rgb } = getPdfLib();
   const doc = await PDFDocument.create();
@@ -499,6 +507,12 @@ export async function gerarTermoEncerramentoPdf(
   page.drawText(ass, { x: cx - wa / 2, y: A4_H - yTop, size: 11, font: fontBold, color: rgb(0, 0, 0) });
   const wc = fontReg.widthOfTextAtSize(cargo, 11);
   page.drawText(cargo, { x: cx - wc / 2, y: A4_H - yTop - 15, size: 11, font: fontReg, color: rgb(0, 0, 0) });
+
+  if (aplicarCarimbo) {
+    const carimboPng = await gerarCarimboPngBytes(numeroFolha);
+    const imgEmbed = await doc.embedPng(carimboPng);
+    drawCarimboOnRotatedPage(page, imgEmbed);
+  }
 
   return await doc.save();
 }
@@ -581,7 +595,7 @@ export async function gerarIndicePdf(itens, brasaoBytes) {
   return await doc.save();
 }
 
-export async function gerarCarimboPngBytes(numero, rubricaImg = null) {
+export async function gerarCarimboPngBytes(numero = null) {
   const S = 480;
   const canvas = document.createElement("canvas");
   canvas.width = S;
@@ -650,17 +664,6 @@ export async function gerarCarimboPngBytes(numero, rubricaImg = null) {
     ctx.fillText(String(numero).padStart(2, "0"), cx + S * 0.06, y1 - S * 0.005);
   }
 
-  if (rubricaImg) {
-    const maxW = S * 0.46;
-    const maxH = S * 0.18;
-    const k = Math.min(maxW / rubricaImg.width, maxH / rubricaImg.height);
-    const rw = Math.max(1, rubricaImg.width * k);
-    const rh = Math.max(1, rubricaImg.height * k);
-    ctx.globalAlpha = 0.85;
-    ctx.drawImage(rubricaImg, cx - rw / 2, y2 - rh * 0.88, rw, rh);
-    ctx.globalAlpha = 1;
-  }
-
   ctx.restore();
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
@@ -713,8 +716,9 @@ export async function montarProcessoPdf({
   capaBytes = null,
   pecas = [],
   incluirIndice = true,
-  aplicarCarimbo = false,
-  rubricaImg = null,
+  aplicarCarimbo = true,
+  numerarCarimbo = true,
+  reservarFolhasRequisicao = 0,
   brasaoBytes = null,
   onProgress = () => {},
 }) {
@@ -734,6 +738,32 @@ export async function montarProcessoPdf({
   const paginasCarimbar = []; // { pageIndex, folhaNum }
   let folhaAtual = 0;
 
+  const reservaQtd = Math.max(0, Math.min(50, Number(reservarFolhasRequisicao) || 0));
+  const temPecaRequisicao = pecas.some((p) => p && p.bytes && p.bytes.byteLength > 0 && p.rotulo === "Requisição");
+  const temTermoAbertura = pecas.some((p) => p && p.bytes && p.bytes.byteLength > 0 && p.rotulo === "Termo de Abertura");
+  let reservaAplicada = false;
+
+  const aplicarReservaRequisicao = () => {
+    if (reservaAplicada || temPecaRequisicao || reservaQtd <= 0) return;
+    reservaAplicada = true;
+    const rIni = folhaAtual + 1;
+    folhaAtual += reservaQtd;
+    const rFim = folhaAtual;
+    const faixa =
+      rIni === rFim
+        ? String(rIni).padStart(2, "0")
+        : `${String(rIni).padStart(2, "0")}–${String(rFim).padStart(2, "0")}`;
+    itensIndice.push({
+      ordem: itensIndice.length + 1,
+      documento: "Requisição",
+      paginas: faixa,
+    });
+  };
+
+  if (!temTermoAbertura) {
+    aplicarReservaRequisicao();
+  }
+
   for (let i = 0; i < pecas.length; i++) {
     const p = pecas[i];
     if (!p || !p.bytes || p.bytes.byteLength === 0) continue;
@@ -748,7 +778,9 @@ export async function montarProcessoPdf({
       const idxOut = outDoc.getPageCount();
       outDoc.addPage(cPg);
       folhaAtual += 1;
-      paginasCarimbar.push({ pageIndex: idxOut, folhaNum: folhaAtual });
+      if (!p.pularCarimbo) {
+        paginasCarimbar.push({ pageIndex: idxOut, folhaNum: folhaAtual });
+      }
     }
     const flFim = folhaAtual;
     const faixa =
@@ -767,16 +799,30 @@ export async function montarProcessoPdf({
         paginas: faixa,
       });
     }
+
+    if (p.rotulo === "Termo de Abertura") {
+      aplicarReservaRequisicao();
+    }
   }
 
   if (aplicarCarimbo && paginasCarimbar.length) {
     const pages = outDoc.getPages();
+    let carimboEmBranco = null;
     for (let i = 0; i < paginasCarimbar.length; i++) {
       const { pageIndex, folhaNum } = paginasCarimbar[i];
-      onProgress(`Aplicando carimbo digital (Fl. ${String(folhaNum).padStart(2, "0")}/${String(folhaAtual).padStart(2, "0")})...`);
-      const carimboPng = await gerarCarimboPngBytes(folhaNum, rubricaImg);
-      const imgEmbed = await outDoc.embedPng(carimboPng);
-      drawCarimboOnRotatedPage(pages[pageIndex], imgEmbed);
+      if (numerarCarimbo) {
+        onProgress(`Aplicando carimbo digital (Fl. ${String(folhaNum).padStart(2, "0")}/${String(folhaAtual).padStart(2, "0")})...`);
+        const carimboPng = await gerarCarimboPngBytes(folhaNum);
+        const imgEmbed = await outDoc.embedPng(carimboPng);
+        drawCarimboOnRotatedPage(pages[pageIndex], imgEmbed);
+      } else {
+        onProgress(`Aplicando carimbo digital em branco (${i + 1}/${paginasCarimbar.length})...`);
+        if (!carimboEmBranco) {
+          const carimboPng = await gerarCarimboPngBytes(null);
+          carimboEmBranco = await outDoc.embedPng(carimboPng);
+        }
+        drawCarimboOnRotatedPage(pages[pageIndex], carimboEmBranco);
+      }
     }
   }
 

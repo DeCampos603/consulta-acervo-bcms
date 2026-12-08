@@ -302,3 +302,105 @@ def test_capa_muitas_nes_nao_transborda_moldura():
     texto_cod = " ".join(w[4] for w in cod_palavras)
     assert "NE" in texto_cod and "370" in texto_cod and "404" in texto_cod and "(160329)" in texto_cod
     doc.close()
+
+
+def test_carimbo_padrao_sem_rubrica_reserva_e_pular_requisicao():
+    # Nos termos avulsos com brasão padrão (640x640), o carimbo adiciona a imagem 480x480
+    ab_auto = mp.gerar_termo_abertura_pdf("2026-04-01", brasao_path=None)
+    ab_branco = mp.gerar_termo_abertura_pdf("2026-04-01", brasao_path=None, numerar_carimbo=False)
+    ab_sem = mp.gerar_termo_abertura_pdf("2026-04-01", brasao_path=None, aplicar_carimbo=False)
+    enc_branco = mp.gerar_termo_encerramento_pdf("2026-04-05", brasao_path=None)
+
+    for pdf_b, espera_carimbo in [(ab_auto, True), (ab_branco, True), (ab_sem, False), (enc_branco, True)]:
+        d = pymupdf.open(stream=pdf_b, filetype="pdf")
+        tem_carimbo = any((im[2], im[3]) == (480, 480) for im in d[0].get_images())
+        assert tem_carimbo is espera_carimbo
+        d.close()
+
+    # Caso 1: sem requisição anexada, reservando 2 folhas após Termo de Abertura
+    ab_raw = mp.gerar_termo_abertura_pdf("2026-04-01", brasao_path=None, aplicar_carimbo=False)
+    nc_raw = mp.gerar_termo_encerramento_pdf("2026-04-05", brasao_path=None, aplicar_carimbo=False)
+    res_caso1 = mp.montar_processo_completo(
+        capa_bytes=mp.gerar_capa_pdf("160329", [10], "MATERIAL", brasao_path=None),
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", ab_raw),
+            mp.PecaMontagem("Nota de crédito", nc_raw),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+        numerar_carimbo=False,
+        reservar_folhas_requisicao=2,
+        brasao_path=None,
+    )
+    assert res_caso1["total_folhas"] == 4  # Fl 01 (abertura) + 02-03 (req reservada) + 04 (NC)
+    assert res_caso1["total_paginas"] == 4  # Capa + Índice + 2 páginas reais (não insere págs em branco)
+    assert res_caso1["indice"] == [
+        {"ordem": 1, "documento": "Termo de Abertura", "paginas": "01"},
+        {"ordem": 2, "documento": "Requisição", "paginas": "02–03"},
+        {"ordem": 3, "documento": "Nota de crédito", "paginas": "04"},
+    ]
+
+    # Caso 2: com requisição anexada e pular_carimbo=True
+    req_raw = _pdf_simples("Req Scanned p1")
+    res_caso2 = mp.montar_processo_completo(
+        capa_bytes=None,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", ab_raw),
+            mp.PecaMontagem("Requisição", req_raw, pular_carimbo=True),
+            mp.PecaMontagem("Nota de crédito", nc_raw),
+        ],
+        incluir_indice=False,
+        aplicar_carimbo=True,
+        numerar_carimbo=False,
+        reservar_folhas_requisicao=3,  # ignorado pois já existe Requisição
+        brasao_path=None,
+    )
+    assert res_caso2["total_folhas"] == 3
+    d2 = pymupdf.open(stream=res_caso2["pdf_bytes"], filetype="pdf")
+    assert any((im[2], im[3]) == (480, 480) for im in d2[0].get_images())  # Termo de Abertura carimbado
+    assert not any((im[2], im[3]) == (480, 480) for im in d2[1].get_images())  # Requisição já carimbada foi pulada
+    assert any((im[2], im[3]) == (480, 480) for im in d2[2].get_images())  # NC carimbada
+    d2.close()
+
+
+def test_servidor_local_upload_requisicao_nao_sobrescreve(tmp_path: Path):
+    acervo = tmp_path / "Acervo-Empenhos-BCMS-2026"
+    acervo.mkdir(parents=True)
+    server = srv.criar_servidor(host="127.0.0.1", port=0, acervo_dir=acervo)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/local/status", timeout=10) as resp_st:
+            st = json.loads(resp_st.read().decode("utf-8"))
+        assert st["supports_upload_requisicao"] is True
+
+        pdf_raw = _pdf_simples("Requisicao assinada")
+        b64 = base64.b64encode(pdf_raw).decode("ascii")
+        salvos = []
+        for _ in range(2):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/local/requisicoes/upload",
+                data=json.dumps({
+                    "ug": "160329",
+                    "ne_chaves": ["160329_2026NE000105"],
+                    "filename": "Requisicao_Escaneada.pdf",
+                    "data_base64": b64,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=10) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            assert res["ok"] is True
+            assert res["caminho_relativo"].startswith("REQUISICOES_REFORCO_ANULACAO_2026/REQUISICOES_INICIAIS/")
+            assert (acervo / res["caminho_relativo"]).is_file()
+            salvos.append(res["nome_arquivo"])
+
+        assert salvos[0] == "Requisicao_Inicial_160329_2026NE000105.pdf"
+        assert salvos[1] == "Requisicao_Inicial_160329_2026NE000105_v2.pdf"
+    finally:
+        server.shutdown()
+        server.server_close()

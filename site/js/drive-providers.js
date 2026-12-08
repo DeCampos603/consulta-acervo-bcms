@@ -67,6 +67,7 @@ export class LocalApiProvider {
     this.id = "local_api";
     this.label = "Servidor Local (Disco / Drive sincronizado)";
     this.supportsUploadCertidao = true;
+    this.supportsUploadRequisicao = true;
     this.supportsSaveProcesso = true;
     this.supportsRebuild = true;
     this.temRubrica = false;
@@ -153,6 +154,24 @@ export class LocalApiProvider {
     return data;
   }
 
+  async uploadRequisicao({ ug, neChaves = [], fileName, bytes }) {
+    const res = await fetch("/api/local/requisicoes/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ug,
+        ne_chaves: neChaves,
+        filename: fileName,
+        data_base64: uint8ArrayToBase64(bytes),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Falha ao enviar requisição (HTTP ${res.status}).`);
+    }
+    return data;
+  }
+
   async saveProcesso({ fileName, bytes }) {
     const res = await fetch("/api/local/processo/salvar", {
       method: "POST",
@@ -193,6 +212,7 @@ export class AppsScriptProvider {
     this.token = String(token || "").trim();
     this.fileMap = {};
     this.supportsUploadCertidao = true;
+    this.supportsUploadRequisicao = true;
     this.supportsSaveProcesso = true;
     this.supportsRebuild = false;
     this.cache = new MemoryPdfCache(40);
@@ -228,6 +248,7 @@ export class AppsScriptProvider {
     this.fileMap = res.fileMap || {};
     if (res.capabilities) {
       this.supportsUploadCertidao = Boolean(res.capabilities.uploadCertidao);
+      this.supportsUploadRequisicao = Boolean(res.capabilities.uploadRequisicao);
       this.supportsSaveProcesso = Boolean(res.capabilities.saveProcesso);
     }
     return {
@@ -311,6 +332,36 @@ export class AppsScriptProvider {
     }
   }
 
+  async uploadRequisicao({ ug, neChaves = [], fileName, bytes }) {
+    try {
+      const res = await this._call({
+        action: "upload_requisicao",
+        ug,
+        neChaves,
+        fileName,
+        dataBase64: uint8ArrayToBase64(bytes),
+      });
+      if (res.relativePath && res.fileId) {
+        this.fileMap[res.relativePath] = { id: res.fileId, size: res.size || bytes.length };
+      }
+      return {
+        ok: true,
+        caminho_relativo: res.relativePath,
+        nome_arquivo: res.name || fileName,
+        tamanho_bytes: res.size || bytes.length,
+        ug: res.ug || ug,
+        ne_chaves: res.neChaves || neChaves,
+      };
+    } catch (err) {
+      if (String(err?.message || "").includes("Ação desconhecida")) {
+        throw new Error(
+          "A implantação atual do Code.gs no Google Apps Script ainda não tem 'upload_requisicao'. Atualize e reimplante google-apps-script/Code.gs."
+        );
+      }
+      throw err;
+    }
+  }
+
   async saveProcesso({ fileName, bytes }) {
     try {
       const res = await this._call({
@@ -370,6 +421,7 @@ export class GoogleOAuthDriveProvider {
     this.tokenExpiry = 0;
     this.fileMap = {};
     this.supportsUploadCertidao = false;
+    this.supportsUploadRequisicao = false;
     this.supportsSaveProcesso = false;
     this.supportsRebuild = false;
     this.cache = new MemoryPdfCache(40);
@@ -519,6 +571,7 @@ export class LocalFolderProvider {
     this.label = "Pasta Local (Acervo no PC)";
     this.rootHandle = null;
     this.supportsUploadCertidao = false;
+    this.supportsUploadRequisicao = false;
     this.supportsSaveProcesso = false;
     this.supportsRebuild = false;
     this.cache = new MemoryPdfCache(30);
