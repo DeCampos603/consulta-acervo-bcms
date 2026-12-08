@@ -276,3 +276,29 @@ def test_sincronizar_ncs_filtra_por_exercicio(tmp_path: Path):
     assert cop == 1
     assert not (acervo27 / "Notas de Crédito" / "160329" / "NC_160073_2026NC000001_v000_20260101000000.pdf").exists()
     assert (acervo27 / "Notas de Crédito" / "160329" / "NC_160073_2027NC000001_v000_20270101000000.pdf").is_file()
+
+
+def test_capa_muitas_nes_nao_transborda_moldura():
+    assert mp.compactar_faixas_ne("160329", [375, 377, 378, 379, 380, 402]) == "NE 375, 377 a 380, 402 (160329)"
+
+    muitas_nes = list(range(370, 405))  # 35 NEs -> força quebra em múltiplas linhas e deslocamento do brasão
+    capa = mp.gerar_capa_pdf("160329", muitas_nes, "AQS DE MATERIAL P/ MANUTENCAO DE VEICULOS")
+    doc = pymupdf.open(stream=capa, filetype="pdf")
+    pg = doc[0]
+    palavras = pg.get_text("words")
+    imgs = pg.get_image_info(xrefs=True)
+    brasao_y0 = imgs[0]["bbox"][1] if imgs else 110.0
+
+    # Palavras do código das NEs ficam acima do cabeçalho MINISTÉRIO DA DEFESA
+    y_min_cab = min(w[1] for w in palavras if w[4] == "MINISTÉRIO")
+    cod_palavras = [w for w in palavras if w[3] < y_min_cab]
+    assert cod_palavras, "Código das NEs não encontrado no topo da Capa"
+    for x0, y0, x1, y1, _txt, *_ in cod_palavras:
+        assert x0 >= 52.0, f"Texto transbordou à esquerda da moldura: x0={x0}"
+        assert x1 <= 543.0, f"Texto transbordou à direita da moldura: x1={x1}"
+        if imgs:
+            assert y1 < brasao_y0, f"Código das NEs sobrepôs o Brasão: y1={y1} >= brasao_y0={brasao_y0}"
+
+    texto_cod = " ".join(w[4] for w in cod_palavras)
+    assert "NE" in texto_cod and "370" in texto_cod and "404" in texto_cod and "(160329)" in texto_cod
+    doc.close()

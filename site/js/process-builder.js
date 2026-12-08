@@ -112,15 +112,53 @@ export function dataPorExtensoEncerramento(iso) {
 }
 
 export function formatarCodigoCapa(ug, numerosNe) {
-  const nums = (numerosNe || [])
-    .map((n) => String(n || "").replace(/\D/g, ""))
-    .filter(Boolean)
-    .map((d) => {
-      const val = Number(d);
-      return val < 1000 ? String(val).padStart(3, "0") : String(val);
-    });
+  const unicos = Array.from(
+    new Set(
+      (numerosNe || [])
+        .map((n) => String(n || "").replace(/\D/g, ""))
+        .filter(Boolean)
+        .map((d) => Number(d))
+    )
+  ).sort((a, b) => a - b);
+  const nums = unicos.map((val) => (val < 1000 ? String(val).padStart(3, "0") : String(val)));
   const ugLimpa = String(ug || "").replace(/\D/g, "") || "160329";
   return `NE ${nums.length ? nums.join(" ") : "—"} (${ugLimpa})`;
+}
+
+export function compactarFaixasNe(ug, numerosNe) {
+  const unicos = Array.from(
+    new Set(
+      (numerosNe || [])
+        .map((n) => String(n || "").replace(/\D/g, ""))
+        .filter(Boolean)
+        .map((d) => Number(d))
+    )
+  ).sort((a, b) => a - b);
+  const ugLimpa = String(ug || "").replace(/\D/g, "") || "160329";
+  if (!unicos.length) return `NE — (${ugLimpa})`;
+  const fmt = (v) => (v < 1000 ? String(v).padStart(3, "0") : String(v));
+  const partes = [];
+  let ini = unicos[0];
+  let fim = unicos[0];
+  const flush = () => {
+    if (fim - ini >= 2) partes.push(`${fmt(ini)} a ${fmt(fim)}`);
+    else if (fim === ini + 1) {
+      partes.push(fmt(ini));
+      partes.push(fmt(fim));
+    } else {
+      partes.push(fmt(ini));
+    }
+  };
+  for (let i = 1; i < unicos.length; i++) {
+    if (unicos[i] === fim + 1) {
+      fim = unicos[i];
+    } else {
+      flush();
+      ini = fim = unicos[i];
+    }
+  }
+  flush();
+  return `NE ${partes.join(", ")} (${ugLimpa})`;
 }
 
 export function validarCronologiaDatas({
@@ -223,7 +261,7 @@ function drawCabecalho(page, { fontBold, brasaoImg }, yTopFromTop = 78) {
   return yFromTop;
 }
 
-export async function gerarCapaPdf({ ug, numerosNe, objeto, fundamentoLegal }, brasaoBytes) {
+export async function gerarCapaPdf({ ug, numerosNe, codigoCapa = "", objeto, fundamentoLegal }, brasaoBytes) {
   const { PDFDocument, rgb } = getPdfLib();
   const doc = await PDFDocument.create();
   const page = doc.addPage([A4_W, A4_H]);
@@ -248,18 +286,46 @@ export async function gerarCapaPdf({ ug, numerosNe, objeto, fundamentoLegal }, b
     borderColor: rgb(0, 0, 0),
   });
 
-  const codigoCapa = toWinAnsiSafe(formatarCodigoCapa(ug, numerosNe));
-  const wCod = fontBold.widthOfTextAtSize(codigoCapa, 10.5);
-  page.drawText(codigoCapa, {
-    x: A4_W - 56 - wCod,
-    y: A4_H - 74,
-    size: 10.5,
-    font: fontBold,
-    color: rgb(0, 0, 0),
-  });
+  const codigoRaw = String(codigoCapa || "").trim() || formatarCodigoCapa(ug, numerosNe);
+  const codigoSafe = toWinAnsiSafe(codigoRaw);
+  const xMinCod = 56;
+  const xMaxCod = A4_W - 56;
+  const maxWidthCod = xMaxCod - xMinCod; // 483 pt
 
-  let yTop = drawCabecalho(page, res, 84);
-  yTop += 22;
+  let codSz = 10.5;
+  let linhasCod = wrapLines(codigoSafe, maxWidthCod, fontBold, codSz);
+  if (linhasCod.length > 1) {
+    codSz = 9.5;
+    linhasCod = wrapLines(codigoSafe, maxWidthCod, fontBold, codSz);
+    if (linhasCod.length > 3) {
+      codSz = 8.5;
+      linhasCod = wrapLines(codigoSafe, maxWidthCod, fontBold, codSz);
+    }
+  }
+
+  let yCodTop = 74;
+  const codLh = codSz + 3;
+  let invadeCentro = false;
+  for (const linha of linhasCod) {
+    const w = fontBold.widthOfTextAtSize(linha, codSz);
+    const x = Math.max(xMinCod, xMaxCod - w);
+    if (x < cx + 32) invadeCentro = true;
+    page.drawText(linha, {
+      x,
+      y: A4_H - yCodTop,
+      size: codSz,
+      font: fontBold,
+      color: rgb(0, 0, 0),
+    });
+    yCodTop += codLh;
+  }
+
+  const yFimCodigo = yCodTop - codLh;
+  const yBrasao = !invadeCentro && linhasCod.length === 1 ? 84 : Math.max(84, yFimCodigo + 14);
+  const compacto = yBrasao > 110;
+
+  let yTop = drawCabecalho(page, res, yBrasao);
+  yTop += compacto ? 14 : 22;
 
   for (const [txt, f, sz] of [
     ["BATALHÃO CENTRAL DE MANUTENÇÃO E SUPRIMENTO", fontReg, 10.5],
@@ -271,14 +337,14 @@ export async function gerarCapaPdf({ ug, numerosNe, objeto, fundamentoLegal }, b
     yTop += 14;
   }
 
-  yTop += 22;
+  yTop += compacto ? 14 : 22;
   for (const txt of ["SETOR DE LICITAÇÕES", "CAPA DE PROCESSO"]) {
     const w = fontBold.widthOfTextAtSize(txt, 16);
     page.drawText(txt, { x: cx - w / 2, y: A4_H - yTop, size: 16, font: fontBold, color: rgb(0, 0, 0) });
-    yTop += 34;
+    yTop += compacto ? 28 : 34;
   }
 
-  yTop += 24;
+  yTop += compacto ? 14 : 24;
   const margemX = 68;
   const largUtil = A4_W - 2 * margemX;
   const objClean = toWinAnsiSafe(objeto || "").trim() || "AQUISIÇÃO DE MATERIAL / PRESTAÇÃO DE SERVIÇO";

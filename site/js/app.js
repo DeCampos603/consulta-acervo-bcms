@@ -19,6 +19,7 @@ import {
 import { applyFilters, buildSearchIndex, createDefaultFilters } from "./search-engine.js";
 import { buildZipBlob } from "./zip-writer.js";
 import {
+  compactarFaixasNe,
   dataPorExtensoAbertura,
   formatarCodigoCapa,
   gerarCapaPdf,
@@ -64,6 +65,8 @@ const state = {
     stage: "etapa1", // etapa1 | etapa2
     carimboAtivo: false,
     neIds: [],
+    capaCodigo: "",
+    capaCodigoEditadoManual: false,
     dataRequisicaoIso: "",
     dataAssinaturaOdIso: "",
     objeto: "",
@@ -1870,6 +1873,8 @@ function saveProcessDraftSession() {
       JSON.stringify({
         neIds: state.proc.neIds,
         stage: state.proc.stage,
+        capaCodigo: state.proc.capaCodigo,
+        capaCodigoEditadoManual: state.proc.capaCodigoEditadoManual,
         dataRequisicaoIso: state.proc.dataRequisicaoIso,
         dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
         objeto: state.proc.objeto,
@@ -1930,6 +1935,8 @@ function inferirDadosDasNes(neList) {
   state.proc.dataRequisicaoIso = reqIso;
   state.proc.dataAssinaturaOdIso = odIso;
   state.proc.objeto = objSug;
+  state.proc.capaCodigo = "";
+  state.proc.capaCodigoEditadoManual = false;
 
   // Tentar restaurar rascunho da mesma combinação de NEs se houver
   try {
@@ -1945,6 +1952,10 @@ function inferirDadosDasNes(neList) {
         if (draft.objeto) state.proc.objeto = draft.objeto;
         if (draft.fundamento) state.proc.fundamento = draft.fundamento;
         if (draft.stage) state.proc.stage = draft.stage;
+        if (draft.capaCodigo) state.proc.capaCodigo = draft.capaCodigo;
+        if (typeof draft.capaCodigoEditadoManual === "boolean") {
+          state.proc.capaCodigoEditadoManual = draft.capaCodigoEditadoManual;
+        }
       }
     }
   } catch {}
@@ -2122,10 +2133,20 @@ function renderProcessNesAndInputs() {
   const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
   const ug = nes[0]?.ug || "160329";
   const numeros = nes.map((n) => n.numero || n.chave.slice(-6));
-  const codCapa = formatarCodigoCapa(ug, numeros);
+  const codCompleto = formatarCodigoCapa(ug, numeros);
+  const codCompacto = compactarFaixasNe(ug, numeros);
+  if (!state.proc.capaCodigoEditadoManual || !state.proc.capaCodigo) {
+    state.proc.capaCodigo = numeros.length >= 6 && codCompacto.length < codCompleto.length ? codCompacto : codCompleto;
+  }
 
-  $("proc-modal-title").textContent = codCapa;
-  $("proc-capa-codigo").value = codCapa;
+  $("proc-modal-title").textContent = state.proc.capaCodigo;
+  $("proc-capa-codigo").value = state.proc.capaCodigo;
+  const btnComp = $("btn-proc-compact-capa");
+  if (btnComp) {
+    const temDiferenca = codCompacto !== codCompleto;
+    btnComp.disabled = !temDiferenca;
+    btnComp.textContent = state.proc.capaCodigo === codCompacto ? "Lista Completa" : "Compactar";
+  }
   $("proc-data-req").value = state.proc.dataRequisicaoIso || "";
   $("proc-data-od").value = state.proc.dataAssinaturaOdIso || "";
   $("proc-objeto").value = state.proc.objeto || "";
@@ -2435,6 +2456,12 @@ async function handleCertidoesUpload(files, cnpj, razaoSocial, targetNeIds = [])
 }
 
 function syncProcInputsToState() {
+  const capaVal = $("proc-capa-codigo").value.trim();
+  if (capaVal !== state.proc.capaCodigo) {
+    state.proc.capaCodigo = capaVal;
+    state.proc.capaCodigoEditadoManual = true;
+    $("proc-modal-title").textContent = capaVal || "NE —";
+  }
   state.proc.dataRequisicaoIso = $("proc-data-req").value;
   state.proc.dataAssinaturaOdIso = $("proc-data-od").value;
   state.proc.objeto = $("proc-objeto").value;
@@ -2485,6 +2512,7 @@ function wireProcessModalEvents() {
   });
 
   [
+    "proc-capa-codigo",
     "proc-data-req",
     "proc-data-od",
     "proc-objeto",
@@ -2495,6 +2523,21 @@ function wireProcessModalEvents() {
   ].forEach((id) => {
     $(id).addEventListener("input", syncProcInputsToState);
     $(id).addEventListener("change", syncProcInputsToState);
+  });
+
+  $("btn-proc-compact-capa").addEventListener("click", () => {
+    const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+    const ug = nes[0]?.ug || "160329";
+    const numeros = nes.map((n) => n.numero || n.chave.slice(-6));
+    const codCompleto = formatarCodigoCapa(ug, numeros);
+    const codCompacto = compactarFaixasNe(ug, numeros);
+    state.proc.capaCodigo = state.proc.capaCodigo === codCompacto ? codCompleto : codCompacto;
+    state.proc.capaCodigoEditadoManual = true;
+    $("proc-capa-codigo").value = state.proc.capaCodigo;
+    $("proc-modal-title").textContent = state.proc.capaCodigo;
+    $("btn-proc-compact-capa").textContent =
+      state.proc.capaCodigo === codCompacto ? "Lista Completa" : "Compactar";
+    saveProcessDraftSession();
   });
 
   $("input-proc-rubrica").addEventListener("change", async (e) => {
@@ -2662,6 +2705,7 @@ function wireProcessModalEvents() {
         {
           ug: nes[0]?.ug || "160329",
           numerosNe: nes.map((n) => n.numero || n.chave.slice(-6)),
+          codigoCapa: state.proc.capaCodigo,
           objeto: state.proc.objeto,
           fundamentoLegal: state.proc.fundamento,
         },
@@ -2819,6 +2863,7 @@ function wireProcessModalEvents() {
           {
             ug: nes[0]?.ug || "160329",
             numerosNe: nes.map((n) => n.numero || n.chave.slice(-6)),
+            codigoCapa: state.proc.capaCodigo,
             objeto: state.proc.objeto,
             fundamentoLegal: state.proc.fundamento,
           },

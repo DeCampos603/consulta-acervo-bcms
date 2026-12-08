@@ -122,16 +122,56 @@ def data_por_extenso_encerramento(data_iso: str) -> tuple[str, str]:
 
 
 def formatar_codigo_capa(ug: str, numeros_ne: list[int | str]) -> str:
-    nums_fmt: list[str] = []
-    for n in numeros_ne:
-        s = re.sub(r"\D", "", str(n or ""))
-        if not s:
-            continue
-        val = int(s)
-        nums_fmt.append(f"{val:03d}" if val < 1000 else str(val))
+    unicos = sorted(
+        {
+            int(s)
+            for n in numeros_ne
+            for s in [re.sub(r"\D", "", str(n or ""))]
+            if s
+        }
+    )
+    nums_fmt = [f"{v:03d}" if v < 1000 else str(v) for v in unicos]
     nums_str = " ".join(nums_fmt) if nums_fmt else "—"
     ug_limpa = re.sub(r"\D", "", str(ug or "")) or "160329"
     return f"NE {nums_str} ({ug_limpa})"
+
+
+def compactar_faixas_ne(ug: str, numeros_ne: list[int | str]) -> str:
+    unicos = sorted(
+        {
+            int(s)
+            for n in numeros_ne
+            for s in [re.sub(r"\D", "", str(n or ""))]
+            if s
+        }
+    )
+    ug_limpa = re.sub(r"\D", "", str(ug or "")) or "160329"
+    if not unicos:
+        return f"NE — ({ug_limpa})"
+
+    def _fmt(v: int) -> str:
+        return f"{v:03d}" if v < 1000 else str(v)
+
+    partes: list[str] = []
+    ini = fim = unicos[0]
+
+    def _flush() -> None:
+        if fim - ini >= 2:
+            partes.append(f"{_fmt(ini)} a {_fmt(fim)}")
+        elif fim == ini + 1:
+            partes.append(_fmt(ini))
+            partes.append(_fmt(fim))
+        else:
+            partes.append(_fmt(ini))
+
+    for val in unicos[1:]:
+        if val == fim + 1:
+            fim = val
+        else:
+            _flush()
+            ini = fim = val
+    _flush()
+    return f"NE {', '.join(partes)} ({ug_limpa})"
 
 
 _FONTE_CACHE: dict[Path, pymupdf.Font] = {}
@@ -195,6 +235,7 @@ def gerar_capa_pdf(
     objeto: str,
     fundamento_legal: str = "Fundamentada na Lei 14.133/2021.",
     brasao_path: Path | None = None,
+    codigo_capa: str = "",
 ) -> bytes:
     """Gera o PDF da Capa de Processo seguindo o modelo oficial do BCMS."""
     doc = pymupdf.open()
@@ -208,13 +249,38 @@ def gerar_capa_pdf(
     pg.draw_rect(pymupdf.Rect(38, 42, A4_W - 38, A4_H - 42), width=1.1)
     pg.draw_rect(pymupdf.Rect(42, 46, A4_W - 42, A4_H - 46), width=0.5)
 
-    # Identificador no canto superior direito
-    codigo_capa = formatar_codigo_capa(ug, numeros_ne)
-    w_cod = _largura_texto(codigo_capa, f_bld_path, 10.5, "tibo")
-    pg.insert_text((A4_W - 56 - w_cod, 74), codigo_capa, fontname=fn_bold, fontsize=10.5)
+    # Identificador confinado à moldura (quebra em linhas e reduz fonte se necessário)
+    cod_txt = (codigo_capa or "").strip() or formatar_codigo_capa(ug, numeros_ne)
+    x_min_cod = 56.0
+    x_max_cod = A4_W - 56.0
+    max_w_cod = x_max_cod - x_min_cod
 
-    y = _desenhar_cabecalho(pg, brasao_path, y_brasao=84.0)
-    y += 22.0
+    cod_sz = 10.5
+    linhas_cod = _quebrar_linhas(cod_txt, max_w_cod, f_bld_path, cod_sz)
+    if len(linhas_cod) > 1:
+        cod_sz = 9.5
+        linhas_cod = _quebrar_linhas(cod_txt, max_w_cod, f_bld_path, cod_sz)
+        if len(linhas_cod) > 3:
+            cod_sz = 8.5
+            linhas_cod = _quebrar_linhas(cod_txt, max_w_cod, f_bld_path, cod_sz)
+
+    y_cod = 74.0
+    cod_lh = cod_sz + 3.0
+    invade_centro = False
+    for l_cod in linhas_cod:
+        w_cod = _largura_texto(l_cod, f_bld_path, cod_sz, "tibo")
+        x_cod = max(x_min_cod, x_max_cod - w_cod)
+        if x_cod < cx + 32.0:
+            invade_centro = True
+        pg.insert_text((x_cod, y_cod), l_cod, fontname=fn_bold, fontsize=cod_sz)
+        y_cod += cod_lh
+
+    y_fim_cod = y_cod - cod_lh
+    y_brasao = 84.0 if (not invade_centro and len(linhas_cod) == 1) else max(84.0, y_fim_cod + 14.0)
+    compacto = y_brasao > 110.0
+
+    y = _desenhar_cabecalho(pg, brasao_path, y_brasao=y_brasao)
+    y += 14.0 if compacto else 22.0
 
     for txt, fn, fp, sz in (
         ("BATALHÃO CENTRAL DE MANUTENÇÃO E SUPRIMENTO", fn_reg, f_reg_path, 10.5),
@@ -224,13 +290,13 @@ def gerar_capa_pdf(
         pg.insert_text((cx - w / 2, y), txt, fontname=fn, fontsize=sz)
         y += 14.0
 
-    y += 22.0
+    y += 14.0 if compacto else 22.0
     for txt, sz in (("SETOR DE LICITAÇÕES", 16.0), ("CAPA DE PROCESSO", 16.0)):
         w = _largura_texto(txt, f_bld_path, sz, "tibo")
         pg.insert_text((cx - w / 2, y), txt, fontname=fn_bold, fontsize=sz)
-        y += 34.0
+        y += 28.0 if compacto else 34.0
 
-    y += 24.0
+    y += 14.0 if compacto else 24.0
     margem_x = 68.0
     largura_util = A4_W - 2 * margem_x
     obj_txt = (objeto or "").strip() or "AQUISIÇÃO DE MATERIAL / PRESTAÇÃO DE SERVIÇO"

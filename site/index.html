@@ -7,8 +7,8 @@
   <meta name="description" content="Sistema institucional de consulta, pesquisa e download de Notas de Empenho (NE), Notas de Crédito (NC), Requisições e Processos Escaneados do BCMS — conectado ao Google Drive privado.">
   <title>Acervo Digital SIAFI — Consulta de Empenhos e Créditos · BCMS</title>
   <link rel="icon" type="image/png" href="assets/BCMS.png">
-  <link rel="stylesheet" href="design-tokens.css?v=20261207">
-  <link rel="stylesheet" href="styles.css?v=20261207">
+  <link rel="stylesheet" href="design-tokens.css?v=20261208">
+  <link rel="stylesheet" href="styles.css?v=20261208">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Pular para o conteúdo principal</a>
@@ -628,7 +628,10 @@
             <div class="kv-grid">
               <div class="field">
                 <label for="proc-capa-codigo">Identificação da Capa</label>
-                <input id="proc-capa-codigo" type="text" class="mono" readonly>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input id="proc-capa-codigo" type="text" class="mono" style="flex:1;" placeholder="Ex: NE 375, 377 a 402 (160329)">
+                  <button id="btn-proc-compact-capa" type="button" class="btn btn-sm" title="Compactar sequências contíguas em faixas (ex: 377 a 402) ou restaurar lista completa">Compactar</button>
+                </div>
               </div>
               <div class="field">
                 <label for="proc-data-req">Data da Requisição (Termo de Abertura)</label>
@@ -729,6 +732,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="js/vendor/pdf-lib.min.js?v=1.17.1"></script>
-  <script type="module" src="js/app.js?v=20261207"></script>
+  <script type="module" src="js/app.js?v=20261208"></script>
 </body>
 </html>
