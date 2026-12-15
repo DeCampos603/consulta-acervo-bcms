@@ -50,3 +50,9 @@ Sistema institucional de consulta, pesquisa combinada, auditoria cruzada e downl
 cd "g:\Meu Drive\REPO\Consulta-Acervo-BCMS"
 py -3 -m pytest tests/ -v
 ```
+
+## Autoria e direitos
+
+Desenvolvido por **3º Sgt De Campos**, Aux SALC do Batalhão Central de Manutenção e Suprimento (BCMS).
+
+Todos os direitos reservados. Sistema de uso interno da administração militar: ter acesso ao código não autoriza seu uso, cópia ou distribuição. Veja [LICENSE](LICENSE).
