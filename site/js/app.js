@@ -125,15 +125,16 @@ function showToast(msg, durationMs = 3800) {
 // ---------- Abertura: sem tela de login, o acervo carrega pelo link com a chave ----------
 
 const ERRO_SEM_CHAVE = {
-  titulo: "Acesse pelo link com a chave",
+  titulo: "Primeiro acesso ao Acervo",
   texto:
-    "Para abrir o Acervo, use o link com a chave de acesso que foi fornecido a você (no grupo ou pelo Portal de Sistemas do BCMS).",
+    "Para primeiro acesso neste navegador, contate o desenvolvedor (3º Sgt De Campos, Aux SALC) para receber a chave ou o link de acesso. Depois de salvar uma vez, o Acervo abrirá automaticamente.",
   tentar: false,
 };
 
 const ERRO_SESSAO_ENCERRADA = {
   titulo: "Sessão encerrada",
-  texto: "Para voltar ao Acervo, abra de novo o link com a chave de acesso.",
+  texto:
+    "Para voltar ao Acervo, cole a chave de acesso abaixo ou abra novamente pelo link autorizado. Em caso de dúvida, contate o desenvolvedor.",
   tentar: false,
 };
 
@@ -143,7 +144,8 @@ function classificarErro(err) {
   if (/token de acesso inválido/i.test(msg)) {
     return {
       titulo: "Chave de acesso inválida",
-      texto: "A chave deste link não vale mais. Peça o link atualizado do Acervo e abra por ele.",
+      texto:
+        "A chave informada não vale mais. Contate o desenvolvedor para receber a chave atualizada do Acervo.",
       tentar: false,
     };
   }
@@ -177,6 +179,7 @@ function mostrarErroAbertura({ titulo, texto, tentar }) {
   $("gate-erro-titulo").textContent = titulo;
   $("gate-erro-texto").textContent = texto;
   $("gate-tentar").classList.toggle("hidden", !tentar);
+  $("gate-chave-form")?.classList.toggle("hidden", Boolean(tentar));
   $("conn-status-text").textContent = "Desconectado";
 }
 
