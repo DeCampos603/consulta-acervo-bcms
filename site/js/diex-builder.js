@@ -432,7 +432,7 @@ export function inferirDadosDiexDasNes(nes, ncByChave = null, prefs = {}) {
       diex: diexRaw,
       nup: String(primeira?.processo_nup || ""),
       dataIso: String(primeira?.data_requisicao_iso || primeira?.data_iso || hojeIsoLocal()),
-      modoAssinatura: prefs.modoAssinatura || "DIGITAL",
+      modoAssinatura: "FISICA",
       requisitante: {
         posto: prefs.requisitante?.posto || "",
         nome: prefs.requisitante?.nome || "",
@@ -940,7 +940,7 @@ function montarEstruturaDiex(dados) {
       assunto: assuntos[dados.tipo] || "Solicitação de empenho.",
     },
     anexos: construirAnexos(dados),
-    modoAssinatura: cab.modoAssinatura || "DIGITAL",
+    modoAssinatura: "FISICA",
     paragrafosRuns,
     tabCredito: dados.tipo === "ANULACAO" ? null : tabCredito,
     quadro,
@@ -1124,7 +1124,7 @@ function drawTokenLine(page, tokens, x, yBaseline, maxWidth, fonts, size, align 
 export async function gerarDiexPdf(
   dados,
   brasaoBytes = null,
-  { aplicarCarimbo = true, numerarCarimbo = false } = {}
+  { aplicarCarimbo = true, numerarCarimbo = false, rubricaImg = null } = {}
 ) {
   const { PDFDocument, StandardFonts, rgb } = getPdfLib();
   const doc = await PDFDocument.create();
@@ -1449,31 +1449,24 @@ export async function gerarDiexPdf(
     yTop += 30;
   }
 
-  // 7. Assinatura do Requisitante
+  // 7. Assinatura física do Requisitante
   ensureSpace(70);
-  yTop += 26;
-  if (m.modoAssinatura === "DIGITAL") {
-    const digTxt = toWinAnsiSafe("[ Espaço para Assinatura Digital do Requisitante ]");
-    const dw = fonts.italic.widthOfTextAtSize(digTxt, 8.5);
-    page.drawText(digTxt, { x: cx - dw / 2, y: A4_H - yTop - 7, size: 8.5, font: fonts.italic, color: rgb(0.33, 0.33, 0.33) });
-    yTop += 14;
-  }
+  yTop += 34;
   drawParagraphRuns([{ text: m.assinatura.nome, bold: true }], { align: "center", spaceAfter: 0, leading: 14 });
   if (m.assinatura.funcao && m.assinatura.funcao.toUpperCase() !== m.assinatura.nome.toUpperCase()) {
     drawParagraphRuns([{ text: m.assinatura.funcao }], { align: "center", spaceAfter: 6, leading: 14 });
   }
 
-  // 8. Bloco indivisivel DESPACHO (2 colunas alinhadas na mesma linha)
+  // 8. Bloco indivisivel DESPACHO (2 colunas alinhadas na mesma linha, assinatura física)
   const meia = LARG_UTIL / 2;
   const colInW = meia - 20;
-  const digital = m.modoAssinatura === "DIGITAL";
   const colsDesp = [m.despacho.fiscal, m.despacho.od].map((col) => {
     const bodyLines = [];
     for (const pTxt of col.texto) {
       bodyLines.push(...measurePlainLines(pTxt, colInW, fonts.reg, 10.2));
     }
     const hTopo = 20 + bodyLines.length * 12.4;
-    const hPe = (digital ? 72 : 52);
+    const hPe = 66;
     return { ...col, bodyLines, hTopo, hPe };
   });
   const hTopoMax = Math.max(...colsDesp.map((c) => c.hTopo));
@@ -1505,24 +1498,14 @@ export async function gerarDiexPdf(
       yCol += 12.4;
     });
 
-    // Pe alinhado na mesma altura nas duas colunas
+    // Pe alinhado na mesma altura nas duas colunas (espaço livre para assinatura física)
     let yPe = yTop + caixaH - col.hPe - 6;
     drawTokenLine(page, measurePlainLines("Rio de Janeiro-RJ, ___ / ___ / ___.", colInW, fonts.reg, 10.2)[0], xCol, A4_H - yPe - 8, colInW, fonts, 10.2, "center");
-    yPe += 15;
-    if (digital) {
-      drawTokenLine(page, measurePlainLines("[ Espaço para Assinatura Digital Gov.br / SPED ]", colInW, fonts.italic, 7.5)[0], xCol, A4_H - yPe - 7, colInW, { reg: fonts.italic, bold: fonts.bold, italic: fonts.italic }, 7.5, "center", rgb(0.33, 0.33, 0.33));
-      yPe += 24;
-    } else {
-      yPe += 22;
-    }
+    yPe += 38;
     const nomeL = measurePlainLines(col.nome, colInW, fonts.bold, 9.8);
     nomeL.forEach((nl, k) => drawTokenLine(page, nl, xCol, A4_H - yPe - k * 11 - 8, colInW, { reg: fonts.bold, bold: fonts.bold, italic: fonts.bold }, 9.8, "center"));
     yPe += nomeL.length * 11 + 2;
     drawTokenLine(page, measurePlainLines(col.funcao, colInW, fonts.reg, 9.8)[0], xCol, A4_H - yPe - 8, colInW, fonts, 9.8, "center");
-    if (digital) {
-      yPe += 12;
-      drawTokenLine(page, measurePlainLines("Assinatura eletrônica avançada (Lei nº 14.063/2020)", colInW, fonts.reg, 6.8)[0], xCol, A4_H - yPe - 6, colInW, fonts, 6.8, "center", rgb(0.4, 0.4, 0.4));
-    }
   });
 
   // 9. Rodape a partir da 2ª folha (regra do pdf_docs.py) + Carimbo circular opcional
@@ -1537,7 +1520,7 @@ export async function gerarDiexPdf(
       pg.drawText(dirRod, { x: MG_ESQ + LARG_UTIL - wd, y: 34, size: 9, font: fonts.reg, color: rgb(0.33, 0.33, 0.33) });
     }
     if (aplicarCarimbo && typeof document !== "undefined") {
-      const carimboPng = await gerarCarimboPngBytes(numerarCarimbo ? i + 1 : null);
+      const carimboPng = await gerarCarimboPngBytes(numerarCarimbo ? i + 1 : null, rubricaImg);
       const imgEmbed = await doc.embedPng(carimboPng);
       drawCarimboOnRotatedPage(pg, imgEmbed);
     }
@@ -1561,7 +1544,7 @@ export function montarPayloadSiteRequisicoes(dados) {
     diex: cab.diex || "",
     nup: cab.nup || "",
     data: cab.dataIso || hojeIsoLocal(),
-    modo_assinatura: cab.modoAssinatura || "DIGITAL",
+    modo_assinatura: "FISICA",
     requisitante: {
       posto: cab.requisitante?.posto || "",
       nome: cab.requisitante?.nome || "",

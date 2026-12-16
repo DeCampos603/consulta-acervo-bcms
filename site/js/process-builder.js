@@ -380,7 +380,7 @@ export async function gerarCapaPdf({ ug, numerosNe, codigoCapa = "", objeto, fun
 export async function gerarTermoAberturaPdf(
   { dataRequisicaoIso, signatarioNome, signatarioPosto, signatarioCargo },
   brasaoBytes,
-  { aplicarCarimbo = true, numerarCarimbo = true } = {}
+  { aplicarCarimbo = true, numerarCarimbo = true, rubricaImg = null } = {}
 ) {
   const { PDFDocument, rgb } = getPdfLib();
   const doc = await PDFDocument.create();
@@ -435,7 +435,7 @@ export async function gerarTermoAberturaPdf(
   page.drawText(cargo, { x: cx - wc / 2, y: A4_H - yTop - 15, size: 11, font: fontReg, color: rgb(0, 0, 0) });
 
   if (aplicarCarimbo) {
-    const carimboPng = await gerarCarimboPngBytes(numerarCarimbo ? 1 : null);
+    const carimboPng = await gerarCarimboPngBytes(numerarCarimbo ? 1 : null, rubricaImg);
     const imgEmbed = await doc.embedPng(carimboPng);
     drawCarimboOnRotatedPage(page, imgEmbed);
   }
@@ -446,7 +446,7 @@ export async function gerarTermoAberturaPdf(
 export async function gerarTermoEncerramentoPdf(
   { dataAssinaturaOdIso, signatarioNome, signatarioPosto, signatarioCargo },
   brasaoBytes,
-  { aplicarCarimbo = true, numeroFolha = null } = {}
+  { aplicarCarimbo = true, numeroFolha = null, rubricaImg = null } = {}
 ) {
   const { PDFDocument, rgb } = getPdfLib();
   const doc = await PDFDocument.create();
@@ -510,7 +510,7 @@ export async function gerarTermoEncerramentoPdf(
   page.drawText(cargo, { x: cx - wc / 2, y: A4_H - yTop - 15, size: 11, font: fontReg, color: rgb(0, 0, 0) });
 
   if (aplicarCarimbo) {
-    const carimboPng = await gerarCarimboPngBytes(numeroFolha);
+    const carimboPng = await gerarCarimboPngBytes(numeroFolha, rubricaImg);
     const imgEmbed = await doc.embedPng(carimboPng);
     drawCarimboOnRotatedPage(page, imgEmbed);
   }
@@ -596,7 +596,7 @@ export async function gerarIndicePdf(itens, brasaoBytes) {
   return await doc.save();
 }
 
-export async function gerarCarimboPngBytes(numero = null) {
+export async function gerarCarimboPngBytes(numero = null, rubricaImg = null) {
   const S = 480;
   const canvas = document.createElement("canvas");
   canvas.width = S;
@@ -665,6 +665,24 @@ export async function gerarCarimboPngBytes(numero = null) {
     ctx.fillText(String(numero).padStart(2, "0"), cx + S * 0.06, y1 - S * 0.005);
   }
 
+  if (rubricaImg) {
+    const srcW = rubricaImg.naturalWidth || rubricaImg.width || 0;
+    const srcH = rubricaImg.naturalHeight || rubricaImg.height || 0;
+    if (srcW > 0 && srcH > 0) {
+      const maxH = S * 0.235;
+      const maxW = S * 0.44;
+      const ratio = Math.min(maxW / srcW, maxH / srcH);
+      const rw = Math.max(1, Math.round(srcW * ratio));
+      const rh = Math.max(1, Math.round(srcH * ratio));
+      const rx = Math.round(cx + S * 0.01 - rw / 2);
+      const ry = Math.round(y2 + S * 0.055 - rh);
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.drawImage(rubricaImg, rx, ry, rw, rh);
+      ctx.restore();
+    }
+  }
+
   ctx.restore();
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
@@ -713,13 +731,21 @@ export function drawCarimboOnRotatedPage(page, pngImg) {
   }
 }
 
+function pecaTemConteudo(p) {
+  if (!p) return false;
+  if (p.bytes && p.bytes.byteLength > 0) return true;
+  return Boolean(p.somenteContar && Number(p.qtdPaginas) > 0);
+}
+
 export async function montarProcessoPdf({
   capaBytes = null,
   pecas = [],
   incluirIndice = true,
   aplicarCarimbo = true,
   numerarCarimbo = true,
+  rubricaImg = null,
   reservarFolhasRequisicao = 0,
+  reservarFolhasNe = 0,
   brasaoBytes = null,
   onProgress = () => {},
 }) {
@@ -739,26 +765,46 @@ export async function montarProcessoPdf({
   const paginasCarimbar = []; // { pageIndex, folhaNum }
   let folhaAtual = 0;
 
-  const reservaQtd = Math.max(0, Math.min(50, Number(reservarFolhasRequisicao) || 0));
-  const temPecaRequisicao = pecas.some((p) => p && p.bytes && p.bytes.byteLength > 0 && p.rotulo === "Requisição");
-  const temTermoAbertura = pecas.some((p) => p && p.bytes && p.bytes.byteLength > 0 && p.rotulo === "Termo de Abertura");
-  let reservaAplicada = false;
+  const reservaReqQtd = Math.max(0, Math.min(50, Number(reservarFolhasRequisicao) || 0));
+  const reservaNeQtd = Math.max(0, Math.min(50, Number(reservarFolhasNe) || 0));
+  const temPecaRequisicao = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Requisição");
+  const temPecaNe = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Notas de Empenho");
+  const temTermoAbertura = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Termo de Abertura");
+  let reservaReqAplicada = false;
+  let reservaNeAplicada = false;
+
+  const registrarNoIndice = (rotulo, qtd) => {
+    const flIni = folhaAtual + 1;
+    folhaAtual += qtd;
+    const flFim = folhaAtual;
+    const faixa =
+      flIni === flFim
+        ? String(flIni).padStart(2, "0")
+        : `${String(flIni).padStart(2, "0")}–${String(flFim).padStart(2, "0")}`;
+
+    if (itensIndice.length && itensIndice[itensIndice.length - 1].documento === rotulo) {
+      const prev = itensIndice[itensIndice.length - 1];
+      const startPart = prev.paginas.split("–")[0];
+      prev.paginas = `${startPart}–${String(flFim).padStart(2, "0")}`;
+    } else {
+      itensIndice.push({
+        ordem: itensIndice.length + 1,
+        documento: rotulo,
+        paginas: faixa,
+      });
+    }
+  };
 
   const aplicarReservaRequisicao = () => {
-    if (reservaAplicada || temPecaRequisicao || reservaQtd <= 0) return;
-    reservaAplicada = true;
-    const rIni = folhaAtual + 1;
-    folhaAtual += reservaQtd;
-    const rFim = folhaAtual;
-    const faixa =
-      rIni === rFim
-        ? String(rIni).padStart(2, "0")
-        : `${String(rIni).padStart(2, "0")}–${String(rFim).padStart(2, "0")}`;
-    itensIndice.push({
-      ordem: itensIndice.length + 1,
-      documento: "Requisição",
-      paginas: faixa,
-    });
+    if (reservaReqAplicada || temPecaRequisicao || reservaReqQtd <= 0) return;
+    reservaReqAplicada = true;
+    registrarNoIndice("Requisição", reservaReqQtd);
+  };
+
+  const aplicarReservaNe = () => {
+    if (reservaNeAplicada || temPecaNe || reservaNeQtd <= 0) return;
+    reservaNeAplicada = true;
+    registrarNoIndice("Notas de Empenho", reservaNeQtd);
   };
 
   if (!temTermoAbertura) {
@@ -767,44 +813,44 @@ export async function montarProcessoPdf({
 
   for (let i = 0; i < pecas.length; i++) {
     const p = pecas[i];
-    if (!p || !p.bytes || p.bytes.byteLength === 0) continue;
-    onProgress(`Juntando peça ${i + 1}/${pecas.length}: ${p.rotulo}...`);
-    const srcDoc = await PDFDocument.load(p.bytes, { ignoreEncryption: true });
-    const indices = srcDoc.getPageIndices();
-    if (!indices.length) continue;
+    if (!pecaTemConteudo(p)) continue;
 
-    const copied = await outDoc.copyPages(srcDoc, indices);
-    const flIni = folhaAtual + 1;
-    for (const cPg of copied) {
-      const idxOut = outDoc.getPageCount();
-      outDoc.addPage(cPg);
-      folhaAtual += 1;
-      if (!p.pularCarimbo) {
-        paginasCarimbar.push({ pageIndex: idxOut, folhaNum: folhaAtual });
-      }
+    if (p.rotulo === "Termo de Encerramento") {
+      aplicarReservaNe();
     }
-    const flFim = folhaAtual;
-    const faixa =
-      flIni === flFim
-        ? String(flIni).padStart(2, "0")
-        : `${String(flIni).padStart(2, "0")}–${String(flFim).padStart(2, "0")}`;
 
-    if (itensIndice.length && itensIndice[itensIndice.length - 1].documento === p.rotulo) {
-      const prev = itensIndice[itensIndice.length - 1];
-      const startPart = prev.paginas.split("–")[0];
-      prev.paginas = `${startPart}–${String(flFim).padStart(2, "0")}`;
+    if (p.somenteContar) {
+      let qtd = Math.max(0, Math.floor(Number(p.qtdPaginas) || 0));
+      if (qtd <= 0 && p.bytes && p.bytes.byteLength > 0) {
+        onProgress(`Contando páginas (Etapa 1): ${p.rotulo}...`);
+        const srcDoc = await PDFDocument.load(p.bytes, { ignoreEncryption: true });
+        qtd = srcDoc.getPageCount();
+      }
+      if (qtd <= 0) continue;
+      registrarNoIndice(p.rotulo, qtd);
     } else {
-      itensIndice.push({
-        ordem: itensIndice.length + 1,
-        documento: p.rotulo,
-        paginas: faixa,
-      });
+      onProgress(`Juntando peça ${i + 1}/${pecas.length}: ${p.rotulo}...`);
+      const srcDoc = await PDFDocument.load(p.bytes, { ignoreEncryption: true });
+      const indices = srcDoc.getPageIndices();
+      if (!indices.length) continue;
+
+      const copied = await outDoc.copyPages(srcDoc, indices);
+      for (let k = 0; k < copied.length; k++) {
+        const idxOut = outDoc.getPageCount();
+        outDoc.addPage(copied[k]);
+        if (!p.pularCarimbo) {
+          paginasCarimbar.push({ pageIndex: idxOut, folhaNum: folhaAtual + 1 + k });
+        }
+      }
+      registrarNoIndice(p.rotulo, copied.length);
     }
 
     if (p.rotulo === "Termo de Abertura") {
       aplicarReservaRequisicao();
     }
   }
+
+  aplicarReservaNe();
 
   if (aplicarCarimbo && paginasCarimbar.length) {
     const pages = outDoc.getPages();
@@ -813,13 +859,13 @@ export async function montarProcessoPdf({
       const { pageIndex, folhaNum } = paginasCarimbar[i];
       if (numerarCarimbo) {
         onProgress(`Aplicando carimbo digital (Fl. ${String(folhaNum).padStart(2, "0")}/${String(folhaAtual).padStart(2, "0")})...`);
-        const carimboPng = await gerarCarimboPngBytes(folhaNum);
+        const carimboPng = await gerarCarimboPngBytes(folhaNum, rubricaImg);
         const imgEmbed = await outDoc.embedPng(carimboPng);
         drawCarimboOnRotatedPage(pages[pageIndex], imgEmbed);
       } else {
         onProgress(`Aplicando carimbo digital em branco (${i + 1}/${paginasCarimbar.length})...`);
         if (!carimboEmBranco) {
-          const carimboPng = await gerarCarimboPngBytes(null);
+          const carimboPng = await gerarCarimboPngBytes(null, rubricaImg);
           carimboEmBranco = await outDoc.embedPng(carimboPng);
         }
         drawCarimboOnRotatedPage(pages[pageIndex], carimboEmBranco);
@@ -833,7 +879,15 @@ export async function montarProcessoPdf({
     const idxDoc = await PDFDocument.load(idxBytes);
     const [idxPg] = await outDoc.copyPages(idxDoc, [0]);
     const pos = temCapa ? 1 : 0;
-    outDoc.insertPage(pos, idxPg);
+    if (pos >= outDoc.getPageCount()) {
+      outDoc.addPage(idxPg);
+    } else {
+      outDoc.insertPage(pos, idxPg);
+    }
+  }
+
+  if (outDoc.getPageCount() === 0) {
+    throw new Error("Nenhuma página selecionada para gerar o PDF.");
   }
 
   onProgress("Finalizando PDF do processo...");

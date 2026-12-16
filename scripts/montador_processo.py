@@ -26,6 +26,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 PROJETO_DIR = Path(__file__).resolve().parent.parent
 BRASAO_PADRAO = PROJETO_DIR / "site" / "assets" / "brasao_armas.png"
+RUBRICA_PADRAO = PROJETO_DIR / "site" / "assets" / "rubrica.png"
 FONTES_WIN = Path("C:/Windows/Fonts")
 F_TIMES = FONTES_WIN / "times.ttf"
 F_TIMES_B = FONTES_WIN / "timesbd.ttf"
@@ -341,6 +342,8 @@ def gerar_termo_abertura_pdf(
     brasao_path: Path | None = None,
     aplicar_carimbo: bool = True,
     numerar_carimbo: bool = True,
+    aplicar_rubrica: bool = True,
+    rubrica_path: Path | None = None,
 ) -> bytes:
     """Gera Termo de Abertura datado da Requisição / DIEx."""
     doc = pymupdf.open()
@@ -382,7 +385,14 @@ def gerar_termo_abertura_pdf(
     pg.insert_text((cx - w_cargo / 2, y + 15), cargo, fontname=fn_reg, fontsize=11.0)
 
     if aplicar_carimbo:
-        _aplicar_carimbo_pagina(pg, gerar_carimbo_png(1 if numerar_carimbo else None))
+        _aplicar_carimbo_pagina(
+            pg,
+            gerar_carimbo_png(
+                1 if numerar_carimbo else None,
+                rubrica_path=rubrica_path,
+                aplicar_rubrica=aplicar_rubrica,
+            ),
+        )
 
     out = doc.tobytes(deflate=True)
     doc.close()
@@ -397,6 +407,8 @@ def gerar_termo_encerramento_pdf(
     brasao_path: Path | None = None,
     aplicar_carimbo: bool = True,
     numero_folha: int | None = None,
+    aplicar_rubrica: bool = True,
+    rubrica_path: Path | None = None,
 ) -> bytes:
     """Gera Termo de Encerramento datado da assinatura do empenho pelo Ordenador de Despesa."""
     doc = pymupdf.open()
@@ -443,7 +455,14 @@ def gerar_termo_encerramento_pdf(
     pg.insert_text((cx - w_cargo / 2, y + 15), cargo, fontname=fn_reg, fontsize=11.0)
 
     if aplicar_carimbo:
-        _aplicar_carimbo_pagina(pg, gerar_carimbo_png(numero_folha))
+        _aplicar_carimbo_pagina(
+            pg,
+            gerar_carimbo_png(
+                numero_folha,
+                rubrica_path=rubrica_path,
+                aplicar_rubrica=aplicar_rubrica,
+            ),
+        )
 
     out = doc.tobytes(deflate=True)
     doc.close()
@@ -502,8 +521,35 @@ def _pil_fonte(caminho: Path, tam: int):
         return ImageFont.load_default()
 
 
-def gerar_carimbo_png(numero: int | None = None, rubrica_path: Path | None = None, px: int = 480) -> bytes:
-    """Gera carimbo circular PNG transparente com 'Fls. NN' (ou linha em branco) e espaço em branco para rubrica manual."""
+_RUBRICA_CACHE: dict[str, tuple[float, Image.Image]] = {}
+
+
+def _carregar_rubrica_pil(rubrica_path: Path | None) -> Image.Image | None:
+    alvo = Path(rubrica_path) if rubrica_path else RUBRICA_PADRAO
+    if not alvo.is_file():
+        return None
+    try:
+        resolved = alvo.resolve()
+        mtime = resolved.stat().st_mtime
+        key = str(resolved)
+        cached = _RUBRICA_CACHE.get(key)
+        if cached and cached[0] == mtime:
+            return cached[1]
+        with Image.open(resolved) as im:
+            rgba = im.convert("RGBA")
+        _RUBRICA_CACHE[key] = (mtime, rgba)
+        return rgba
+    except OSError:
+        return None
+
+
+def gerar_carimbo_png(
+    numero: int | None = None,
+    rubrica_path: Path | None = None,
+    aplicar_rubrica: bool = True,
+    px: int = 480,
+) -> bytes:
+    """Gera carimbo circular PNG transparente com 'Fls. NN' (ou linha em branco) e rubrica automática opcional."""
     escala = 4
     S = px * escala
     tinta = (28, 38, 92, 255)
@@ -548,8 +594,18 @@ def gerar_carimbo_png(numero: int | None = None, rubrica_path: Path | None = Non
         f_num = _pil_fonte(F_MANUSCRITO, int(S * 0.17))
         d.text((c + S * 0.06, y1 - S * 0.005), f"{numero:02d}", font=f_num, fill=caneta, anchor="ms")
 
-    # Linha inferior permanece intencionalmente em branco para rubrica manual
-    _ = rubrica_path
+    if aplicar_rubrica:
+        rub_img = _carregar_rubrica_pil(rubrica_path)
+        if rub_img is not None and rub_img.width > 0 and rub_img.height > 0:
+            max_h = int(S * 0.235)
+            max_w = int(S * 0.44)
+            ratio = min(max_w / rub_img.width, max_h / rub_img.height)
+            rw = max(1, int(round(rub_img.width * ratio)))
+            rh = max(1, int(round(rub_img.height * ratio)))
+            rub_rs = rub_img.resize((rw, rh), Image.LANCZOS)
+            rx = int(round(c + S * 0.01 - rw / 2))
+            ry = int(round(y2 + S * 0.055 - rh))
+            img.alpha_composite(rub_rs, (rx, ry))
 
     img = img.rotate(-6, resample=Image.BICUBIC).resize((px, px), Image.LANCZOS)
     a = np.asarray(img).copy()
@@ -572,8 +628,16 @@ def _aplicar_carimbo_pagina(page: pymupdf.Page, png_bytes: bytes) -> None:
 @dataclass
 class PecaMontagem:
     rotulo: str
-    pdf_bytes: bytes
+    pdf_bytes: bytes = b""
     pular_carimbo: bool = False
+    somente_contar: bool = False
+    qtd_paginas: int | None = None
+
+
+def _peca_tem_conteudo(peca: PecaMontagem) -> bool:
+    if peca.pdf_bytes:
+        return True
+    return bool(peca.somente_contar and peca.qtd_paginas and int(peca.qtd_paginas) > 0)
 
 
 def montar_processo_completo(
@@ -582,12 +646,13 @@ def montar_processo_completo(
     incluir_indice: bool = True,
     aplicar_carimbo: bool = True,
     numerar_carimbo: bool = True,
+    aplicar_rubrica: bool = True,
     reservar_folhas_requisicao: int = 0,
+    reservar_folhas_ne: int = 0,
     rubrica_path: Path | None = None,
     brasao_path: Path | None = None,
 ) -> dict:
-    """Monta processo digital unificado, calcula índice pelas páginas reais e carimba folhas."""
-    _ = rubrica_path
+    """Monta processo digital (Etapa 1, Etapa 2 Fechamento ou Completo), calcula índice e carimba folhas."""
     out = pymupdf.open()
     tem_capa = capa_bytes is not None
     if capa_bytes is not None:
@@ -599,62 +664,100 @@ def montar_processo_completo(
     ordem = 0
     paginas_carimbar: list[tuple[int, int]] = []  # (idx_pagina_out, numero_folha)
 
-    reserva_qtd = max(0, min(50, int(reservar_folhas_requisicao or 0)))
-    tem_peca_req = any(p.rotulo == "Requisição" and len(p.pdf_bytes) > 0 for p in pecas)
-    tem_termo_abert = any(p.rotulo == "Termo de Abertura" and len(p.pdf_bytes) > 0 for p in pecas)
-    reserva_aplicada = False
+    reserva_req_qtd = max(0, min(50, int(reservar_folhas_requisicao or 0)))
+    reserva_ne_qtd = max(0, min(50, int(reservar_folhas_ne or 0)))
+    tem_peca_req = any(p.rotulo == "Requisição" and _peca_tem_conteudo(p) for p in pecas)
+    tem_peca_ne = any(p.rotulo == "Notas de Empenho" and _peca_tem_conteudo(p) for p in pecas)
+    tem_termo_abert = any(p.rotulo == "Termo de Abertura" and _peca_tem_conteudo(p) for p in pecas)
+    reserva_req_aplicada = False
+    reserva_ne_aplicada = False
 
-    def _aplicar_reserva() -> None:
-        nonlocal folha_atual, ordem, reserva_aplicada
-        if reserva_aplicada or tem_peca_req or reserva_qtd <= 0:
-            return
-        reserva_aplicada = True
-        r_ini = folha_atual + 1
-        folha_atual += reserva_qtd
-        r_fim = folha_atual
-        ordem += 1
-        faixa_r = f"{r_ini:02d}" if r_ini == r_fim else f"{r_ini:02d}–{r_fim:02d}"
-        itens_indice.append((ordem, "Requisição", faixa_r))
-
-    if not tem_termo_abert:
-        _aplicar_reserva()
-
-    for peca in pecas:
-        with pymupdf.open(stream=peca.pdf_bytes, filetype="pdf") as src:
-            qtd = len(src)
-            if qtd == 0:
-                continue
-            ini_idx = len(out)
-            out.insert_pdf(src)
+    def _registrar_no_indice(rotulo: str, qtd: int) -> None:
+        nonlocal folha_atual, ordem
         fl_ini = folha_atual + 1
-        fl_fim = folha_atual + qtd
-        for k in range(qtd):
-            folha_atual += 1
-            if not peca.pular_carimbo:
-                paginas_carimbar.append((ini_idx + k, folha_atual))
-        ordem += 1
+        folha_atual += qtd
+        fl_fim = folha_atual
         faixa = f"{fl_ini:02d}" if fl_ini == fl_fim else f"{fl_ini:02d}–{fl_fim:02d}"
-        if itens_indice and itens_indice[-1][1] == peca.rotulo:
+        if itens_indice and itens_indice[-1][1] == rotulo:
             old_ord, old_rot, old_faixa = itens_indice[-1]
             old_start = old_faixa.split("–")[0]
             itens_indice[-1] = (old_ord, old_rot, f"{old_start}–{fl_fim:02d}")
-            ordem -= 1
         else:
-            itens_indice.append((ordem, peca.rotulo, faixa))
+            ordem += 1
+            itens_indice.append((ordem, rotulo, faixa))
+
+    def _aplicar_reserva_req() -> None:
+        nonlocal reserva_req_aplicada
+        if reserva_req_aplicada or tem_peca_req or reserva_req_qtd <= 0:
+            return
+        reserva_req_aplicada = True
+        _registrar_no_indice("Requisição", reserva_req_qtd)
+
+    def _aplicar_reserva_ne() -> None:
+        nonlocal reserva_ne_aplicada
+        if reserva_ne_aplicada or tem_peca_ne or reserva_ne_qtd <= 0:
+            return
+        reserva_ne_aplicada = True
+        _registrar_no_indice("Notas de Empenho", reserva_ne_qtd)
+
+    if not tem_termo_abert:
+        _aplicar_reserva_req()
+
+    for peca in pecas:
+        if not _peca_tem_conteudo(peca):
+            continue
+        if peca.rotulo == "Termo de Encerramento":
+            _aplicar_reserva_ne()
+        if peca.somente_contar:
+            qtd = int(peca.qtd_paginas or 0)
+            if qtd <= 0 and peca.pdf_bytes:
+                with pymupdf.open(stream=peca.pdf_bytes, filetype="pdf") as src:
+                    qtd = len(src)
+            if qtd <= 0:
+                continue
+            _registrar_no_indice(peca.rotulo, qtd)
+        else:
+            with pymupdf.open(stream=peca.pdf_bytes, filetype="pdf") as src:
+                qtd = len(src)
+                if qtd == 0:
+                    continue
+                ini_idx = len(out)
+                out.insert_pdf(src)
+            for k in range(qtd):
+                if not peca.pular_carimbo:
+                    paginas_carimbar.append((ini_idx + k, folha_atual + 1 + k))
+            _registrar_no_indice(peca.rotulo, qtd)
         if peca.rotulo == "Termo de Abertura":
-            _aplicar_reserva()
+            _aplicar_reserva_req()
+
+    _aplicar_reserva_ne()
 
     if aplicar_carimbo and paginas_carimbar:
-        carimbo_branco = None if numerar_carimbo else gerar_carimbo_png(None)
+        carimbo_branco = (
+            None
+            if numerar_carimbo
+            else gerar_carimbo_png(None, rubrica_path=rubrica_path, aplicar_rubrica=aplicar_rubrica)
+        )
         for pg_idx, fl_num in paginas_carimbar:
-            png_bytes = gerar_carimbo_png(fl_num) if numerar_carimbo else carimbo_branco
+            png_bytes = (
+                gerar_carimbo_png(fl_num, rubrica_path=rubrica_path, aplicar_rubrica=aplicar_rubrica)
+                if numerar_carimbo
+                else carimbo_branco
+            )
             _aplicar_carimbo_pagina(out[pg_idx], png_bytes)
 
     if incluir_indice and itens_indice:
         idx_bytes = gerar_indice_pdf(itens_indice, brasao_path=brasao_path)
         pos_indice = 1 if tem_capa else 0
         with pymupdf.open(stream=idx_bytes, filetype="pdf") as idx_doc:
-            out.insert_pdf(idx_doc, from_page=0, to_page=0, start_at=pos_indice)
+            if pos_indice >= len(out):
+                out.insert_pdf(idx_doc, from_page=0, to_page=0)
+            else:
+                out.insert_pdf(idx_doc, from_page=0, to_page=0, start_at=pos_indice)
+
+    if len(out) == 0:
+        out.close()
+        raise ValueError("Nenhuma página selecionada para gerar o PDF.")
 
     pdf_final = out.tobytes(garbage=3, deflate=True)
     total_pags = len(out)

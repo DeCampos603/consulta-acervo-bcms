@@ -458,4 +458,171 @@ def test_diex_builder_node_gera_3_tipos_pdfs_validos(tmp_path: Path):
     txt_anu = "\n".join(pg.get_text() for pg in d_anu)
     assert "Solicitação de anulação de empenho" in txt_anu
     assert "art. 38 da Lei 4.320/1964" in txt_anu
+    for txt_doc in (txt_req, txt_ref, txt_anu):
+        assert "Assinatura Digital" not in txt_doc
+        assert "Assinatura eletrônica" not in txt_doc
+        assert "14.063" not in txt_doc
+        assert "Gov.br" not in txt_doc
     d_anu.close()
+
+
+def test_montador_reserva_ne_e_etapa2_fechamento_python():
+    capa = mp.gerar_capa_pdf("160329", [330], "MANUTENCAO PREDIAL", brasao_path=None)
+    ab_raw = mp.gerar_termo_abertura_pdf("2026-10-23", brasao_path=None, aplicar_carimbo=False)
+    req_raw = _pdf_simples("REQUISICAO", paginas=2)
+    nc_raw = _pdf_simples("NC", paginas=1)
+    cert_raw = _pdf_simples("CERTIDAO", paginas=2)
+    ne_raw = _pdf_simples("NE", paginas=2)
+    enc_raw = mp.gerar_termo_encerramento_pdf("2026-11-05", brasao_path=None, aplicar_carimbo=False)
+
+    # 1. Processo Completo sem imprimir a NE, reservando 2 folhas dela no Índice
+    res_completo_sem_ne = mp.montar_processo_completo(
+        capa_bytes=capa,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", ab_raw),
+            mp.PecaMontagem("Requisição", req_raw),
+            mp.PecaMontagem("Nota de crédito", nc_raw),
+            mp.PecaMontagem("Certidões", cert_raw),
+            mp.PecaMontagem("Termo de Encerramento", enc_raw),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+        numerar_carimbo=True,
+        reservar_folhas_ne=2,
+        brasao_path=None,
+    )
+    assert res_completo_sem_ne["total_folhas"] == 9
+    assert res_completo_sem_ne["total_paginas"] == 9  # Capa + Índice + 7 páginas reais (sem NE impressa)
+    assert res_completo_sem_ne["indice"] == [
+        {"ordem": 1, "documento": "Termo de Abertura", "paginas": "01"},
+        {"ordem": 2, "documento": "Requisição", "paginas": "02–03"},
+        {"ordem": 3, "documento": "Nota de crédito", "paginas": "04"},
+        {"ordem": 4, "documento": "Certidões", "paginas": "05–06"},
+        {"ordem": 5, "documento": "Notas de Empenho", "paginas": "07–08"},
+        {"ordem": 6, "documento": "Termo de Encerramento", "paginas": "09"},
+    ]
+
+    # 2. Etapa 2 (Fechamento): só imprime Índice + NE (pulando carimbo) + Termo de Encerramento (carimbado),
+    # contando Etapa 1 sem reimprimir
+    res_etapa2 = mp.montar_processo_completo(
+        capa_bytes=None,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", somente_contar=True, qtd_paginas=1),
+            mp.PecaMontagem("Nota de crédito", nc_raw, somente_contar=True),
+            mp.PecaMontagem("Certidões", cert_raw, somente_contar=True),
+            mp.PecaMontagem("Notas de Empenho", ne_raw, pular_carimbo=True),
+            mp.PecaMontagem("Termo de Encerramento", enc_raw),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+        numerar_carimbo=True,
+        reservar_folhas_requisicao=2,
+        reservar_folhas_ne=4,  # ignorado pois NE em PDF está presente
+        brasao_path=None,
+    )
+    assert res_etapa2["total_folhas"] == 9
+    assert res_etapa2["total_paginas"] == 4  # Índice + NE (2) + Termo de Encerramento (1)
+    assert res_etapa2["indice"] == res_completo_sem_ne["indice"]
+    doc2 = pymupdf.open(stream=res_etapa2["pdf_bytes"], filetype="pdf")
+    txt_idx2 = doc2[0].get_text().replace("\xa0", " ")
+    assert "ÍNDICE" in txt_idx2
+    assert "Notas de Empenho" in txt_idx2
+    assert "07–08" in txt_idx2
+    assert not any((im[2], im[3]) == (480, 480) for im in doc2[1].get_images())  # NE pulou carimbo
+    assert any((im[2], im[3]) == (480, 480) for im in doc2[3].get_images())  # Termo de Encerramento carimbado
+    doc2.close()
+
+    # 3. Etapa 2 (Fechamento) sem NE impressa (reservando 3 folhas) -> Índice + Termo de Encerramento (2 páginas)
+    res_etapa2_sem_ne = mp.montar_processo_completo(
+        capa_bytes=None,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", somente_contar=True, qtd_paginas=1),
+            mp.PecaMontagem("Requisição", req_raw, somente_contar=True),
+            mp.PecaMontagem("Nota de crédito", nc_raw, somente_contar=True),
+            mp.PecaMontagem("Certidões", cert_raw, somente_contar=True),
+            mp.PecaMontagem("Termo de Encerramento", enc_raw),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+        numerar_carimbo=True,
+        reservar_folhas_ne=3,
+        brasao_path=None,
+    )
+    assert res_etapa2_sem_ne["total_folhas"] == 10
+    assert res_etapa2_sem_ne["total_paginas"] == 2
+    assert res_etapa2_sem_ne["indice"][-2] == {"ordem": 5, "documento": "Notas de Empenho", "paginas": "07–09"}
+    assert res_etapa2_sem_ne["indice"][-1] == {"ordem": 6, "documento": "Termo de Encerramento", "paginas": "10"}
+
+
+def test_process_builder_node_etapa2_e_reserva_ne(tmp_path: Path):
+    import os
+    import subprocess
+
+    env = os.environ.copy()
+    env["PROC_OUT_DIR"] = str(tmp_path)
+    proc = subprocess.run(
+        ["node", str(PROJETO / "tests" / "test_process_builder.mjs")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"Falha Node test_process_builder.mjs:\n{proc.stdout}\n{proc.stderr}"
+
+    d_sem = pymupdf.open(tmp_path / "etapa2_sem_ne.pdf")
+    assert len(d_sem) == 2
+    txt_idx = d_sem[0].get_text()
+    assert "ÍNDICE" in txt_idx
+    assert "Notas de Empenho" in txt_idx
+    assert "07–09" in txt_idx
+    assert "Termo de Encerramento" in txt_idx
+    assert "10" in txt_idx
+    assert "TERMO DE ENCERRAMENTO" in d_sem[1].get_text()
+    d_sem.close()
+
+    d_com = pymupdf.open(tmp_path / "etapa2_com_ne.pdf")
+    assert len(d_com) == 4
+    assert "ÍNDICE" in d_com[0].get_text()
+    assert "NOTA DE EMPENHO" in d_com[1].get_text()
+    assert "TERMO DE ENCERRAMENTO" in d_com[3].get_text()
+    d_com.close()
+
+
+def test_carimbo_com_rubrica_automatica_e_endpoint_local(tmp_path: Path):
+    import io
+    import numpy as np
+    from PIL import Image
+
+    assert mp.RUBRICA_PADRAO.is_file(), "Rubrica padrão site/assets/rubrica.png ausente"
+    png_com = mp.gerar_carimbo_png(1, aplicar_rubrica=True)
+    png_sem = mp.gerar_carimbo_png(1, aplicar_rubrica=False)
+    assert png_com != png_sem
+
+    arr_com = np.asarray(Image.open(io.BytesIO(png_com)).convert("RGBA"))
+    arr_sem = np.asarray(Image.open(io.BytesIO(png_sem)).convert("RGBA"))
+    # Região inferior central do carimbo (onde a rubrica é desenhada) deve ter mais pixels de tinta
+    zona_com = arr_com[245:375, 160:320, 3] > 40
+    zona_sem = arr_sem[245:375, 160:320, 3] > 40
+    assert int(zona_com.sum()) > int(zona_sem.sum()) + 400
+
+    # Endpoint /api/local/rubrica no servidor local
+    acervo = tmp_path / "Acervo-Empenhos-BCMS-2026"
+    (acervo / "assets").mkdir(parents=True)
+    (acervo / "assets" / "rubrica.png").write_bytes(mp.RUBRICA_PADRAO.read_bytes())
+    server = srv.criar_servidor(host="127.0.0.1", port=0, acervo_dir=acervo)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/local/status", timeout=10) as resp:
+            st = json.loads(resp.read().decode("utf-8"))
+        assert st["tem_rubrica"] is True
+
+        with opener.open(f"http://127.0.0.1:{port}/api/local/rubrica", timeout=10) as resp:
+            raw_rub = resp.read()
+        assert raw_rub.startswith(b"\x89PNG\r\n\x1a\n")
+    finally:
+        server.shutdown()
+        server.server_close()

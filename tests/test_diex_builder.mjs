@@ -70,9 +70,11 @@ const neTg = {
 };
 
 const reqDados = diexMod.inferirDadosDiexDasNes([neTg], ncByChave, {
+  modoAssinatura: "DIGITAL", // legado deve ser ignorado — Acervo é 100% assinatura física
   requisitante: { posto: "Cap", nome: "SILVA", funcao: "Chefe da Seção de Manutenção (COSM)" },
   pca: { consta: true, classe: "5419 - Serviços de Manutenção", contratacao: "160329-15/2026" },
 });
+assert.equal(reqDados.cabecalho.modoAssinatura, "FISICA");
 assert.equal(reqDados.tipo, "REQUISICAO");
 assert.equal(reqDados.objeto, "SERVICO");
 assert.equal(reqDados.fonte.emitente, "160504");
