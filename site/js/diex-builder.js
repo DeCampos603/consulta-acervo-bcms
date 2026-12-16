@@ -259,7 +259,7 @@ function extrairLicitacaoDescricao(ne) {
 }
 
 export function sugerirTipoDiex(nes) {
-  const valid = (nes || []).filter((n) => n && !n.sigilo_lgpd && n.favorecido_tipo !== "CPF");
+  const valid = (nes || []).filter((n) => n && !n.sigilo_lgpd);
   if (!valid.length) return "REQUISICAO";
   const todasAnuladas = valid.every(
     (n) => n.situacao === "TOTALMENTE_ANULADA" || (Number(n.valor_anulado_c || 0) > 0 && Number(n.valor_atual_c || 0) === 0)
@@ -271,10 +271,10 @@ export function sugerirTipoDiex(nes) {
 
 export function inferirDadosDiexDasNes(nes, ncByChave = null, prefs = {}) {
   const filtradas = (nes || []).filter(Boolean);
-  const bloqueadasLgpd = filtradas.filter((n) => n.sigilo_lgpd || n.favorecido_tipo === "CPF");
-  const valid = filtradas.filter((n) => !n.sigilo_lgpd && n.favorecido_tipo !== "CPF");
+  const bloqueadasLgpd = filtradas.filter((n) => n.sigilo_lgpd);
+  const valid = filtradas.filter((n) => !n.sigilo_lgpd);
   if (bloqueadasLgpd.length && !valid.length) {
-    throw new Error("Operação bloqueada: empenho protegido por sigilo LGPD (favorecido CPF).");
+    throw new Error("Operação bloqueada: empenho protegido por sigilo LGPD.");
   }
   const primeira = valid[0] || null;
   const origens = new Set();

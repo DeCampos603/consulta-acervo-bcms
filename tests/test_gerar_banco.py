@@ -87,74 +87,51 @@ def test_cpf_valido_e_deteccao_texto():
 @pytest.mark.skipif(not BANCO_PATH.is_file(), reason="Banco real não presente neste ambiente")
 def test_integridade_banco_gerado():
     raw_text = BANCO_PATH.read_text(encoding="utf-8")
-    assert not texto_contem_cpf_valido(raw_text), "CPF válido vazou no banco_consulta_bcms.json"
-
     banco = json.loads(raw_text)
     meta = banco["meta"]
     tot = meta["totais"]
     assert tot["qtd_nes"] == len(banco["empenhos"]) and tot["qtd_nes"] >= 488
     assert tot["qtd_ncs"] == len(banco["creditos"]) and tot["qtd_ncs"] >= 400
-    assert tot["qtd_nes_sigilo_lgpd"] >= 63
-    assert tot["qtd_ncs_sigilo_lgpd"] >= 47
-    nc_adjacente = next(c for c in banco["creditos"] if c["id"] == "160505:2026NC408527")
-    assert nc_adjacente.get("sigilo_lgpd") is True
-    assert tot["qtd_ncs_com_pdf"] == tot["qtd_ncs"] - tot["qtd_ncs_sigilo_lgpd"]
-    assert tot["qtd_nes_com_pdf"] >= 400
+    assert tot["qtd_nes_sigilo_lgpd"] == 0
+    assert tot["qtd_ncs_sigilo_lgpd"] == 0
+    assert tot["qtd_ncs_com_pdf"] == tot["qtd_ncs"]
+    assert tot["qtd_nes_com_pdf"] >= 460
     chaves_restritas = set(meta.get("chaves_restritas_lgpd") or [])
-    assert len(chaves_restritas) == tot["qtd_nes_sigilo_lgpd"] + tot["qtd_ncs_sigilo_lgpd"]
+    assert chaves_restritas == set()
 
-    # Campos monetários devem ser int nos públicos e None/ocultos nos registros LGPD
+    # Empenhos com CPF e NCs nominativas ficam liberados no banco privado (protegido por chave)
+    nes_cpf = [n for n in banco["empenhos"] if n.get("favorecido_tipo") == "CPF"]
+    assert len(nes_cpf) >= 60
+    assert any(n["documentos"] for n in nes_cpf)
+
+    # Todos os campos monetários devem ser int e todos os PDFs referenciados devem existir em disco
     for ne in banco["empenhos"]:
-        if ne.get("sigilo_lgpd"):
-            assert ne["id"] in chaves_restritas
-            assert ne["favorecido_doc"] == "OCULTO (LGPD)"
-            assert ne["favorecido_doc_limpo"] == ""
-            assert ne["documentos"] == []
-            assert ne["itens"] == []
-            for campo in (
-                "valor_atual_c",
-                "valor_incluido_c",
-                "valor_reforcado_c",
-                "valor_anulado_c",
-            ):
-                assert ne[campo] is None
-        else:
-            for campo in (
-                "valor_atual_c",
-                "valor_incluido_c",
-                "valor_reforcado_c",
-                "valor_anulado_c",
-            ):
-                assert isinstance(ne[campo], int)
-            for doc in ne["documentos"]:
-                rel = doc["caminho_relativo"]
-                assert "\\" not in rel and ":" not in rel and not rel.startswith("/")
-                assert (ACERVO / rel).is_file(), f"PDF ausente: {rel}"
+        assert ne.get("sigilo_lgpd") is False
+        for campo in (
+            "valor_atual_c",
+            "valor_incluido_c",
+            "valor_reforcado_c",
+            "valor_anulado_c",
+        ):
+            assert isinstance(ne[campo], int)
+        for doc in ne["documentos"]:
+            rel = doc["caminho_relativo"]
+            assert "\\" not in rel and ":" not in rel and not rel.startswith("/")
+            assert (ACERVO / rel).is_file(), f"PDF ausente: {rel}"
 
     for nc in banco["creditos"]:
-        if nc.get("sigilo_lgpd"):
-            assert nc["id"] in chaves_restritas
-            assert nc["documentos"] == []
-            for campo in (
-                "valor_total_c",
-                "valor_bcms_c",
-                "valor_provisionado_c",
-                "valor_empenhado_c",
-                "valor_disponivel_c",
-            ):
-                assert nc[campo] is None
-        else:
-            for campo in (
-                "valor_total_c",
-                "valor_bcms_c",
-                "valor_provisionado_c",
-                "valor_empenhado_c",
-                "valor_disponivel_c",
-            ):
-                assert isinstance(nc[campo], int)
-            for doc in nc["documentos"]:
-                rel = doc["caminho_relativo"]
-                assert (ACERVO / rel).is_file(), f"PDF NC ausente: {rel}"
+        assert nc.get("sigilo_lgpd") is False
+        for campo in (
+            "valor_total_c",
+            "valor_bcms_c",
+            "valor_provisionado_c",
+            "valor_empenhado_c",
+            "valor_disponivel_c",
+        ):
+            assert isinstance(nc[campo], int)
+        for doc in nc["documentos"]:
+            rel = doc["caminho_relativo"]
+            assert (ACERVO / rel).is_file(), f"PDF NC ausente: {rel}"
 
 
 @pytest.mark.skipif(not ACERVO.is_dir(), reason="Pasta do acervo não presente neste ambiente")
@@ -171,15 +148,23 @@ def test_resolver_pdf_seguro_bloqueia_traversal():
     assert p_ne is not None and p_ne.read_bytes().startswith(b"%PDF-")
     assert p_nc is not None and p_nc.read_bytes().startswith(b"%PDF-")
 
-    # Bloqueio LGPD no servidor local para NE de CPF, NC restrita e processo/requisição vinculados
+    # Fallback resiliente: mesmo com timestamp antigo no nome, localiza a versão atual na pasta
+    p_fallback = resolver_pdf_seguro(
+        ACERVO,
+        "Empenhos/160329/NE_160329_2026NE000303_v003_50391734000117_20261209112214.pdf",
+    )
+    assert p_fallback is not None and p_fallback.read_bytes().startswith(b"%PDF-")
+
+    # Empenhos com CPF e NCs nominativas liberados quando chaves_restritas_lgpd está vazio
     pdf_ne_cpf = next((ACERVO / "Empenhos").rglob("*2026NE000014*.pdf"), None)
     assert pdf_ne_cpf is not None
-    assert resolver_pdf_seguro(ACERVO, pdf_ne_cpf.relative_to(ACERVO).as_posix()) is None
+    p_cpf = resolver_pdf_seguro(ACERVO, pdf_ne_cpf.relative_to(ACERVO).as_posix())
+    assert p_cpf is not None and p_cpf.read_bytes().startswith(b"%PDF-")
 
-    nc_lgpd = next(c for c in banco["creditos"] if c.get("sigilo_lgpd"))
-    pdf_nc_lgpd = next((ACERVO / "Notas de Crédito").rglob(f"*{nc_lgpd['chave']}*.pdf"), None)
-    assert pdf_nc_lgpd is not None
-    assert resolver_pdf_seguro(ACERVO, pdf_nc_lgpd.relative_to(ACERVO).as_posix()) is None
+    pdf_nc_nom = next((ACERVO / "Notas de Crédito").rglob("*2026NC408527*.pdf"), None)
+    assert pdf_nc_nom is not None
+    p_nc_nom = resolver_pdf_seguro(ACERVO, pdf_nc_nom.relative_to(ACERVO).as_posix())
+    assert p_nc_nom is not None and p_nc_nom.read_bytes().startswith(b"%PDF-")
 
 
 def test_env_e_notificar_ponte_apps_script(tmp_path, monkeypatch):

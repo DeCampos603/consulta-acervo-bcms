@@ -205,6 +205,36 @@ export class LocalApiProvider {
   }
 }
 
+const RE_NE_REL = /^(Empenhos(?: GVA)?\/\d{6})\/(NE_\d{6}_\d{4}NE\d{6})_v(\d+)_.*?(\d{14})(?:_\d+)?\.pdf$/i;
+const RE_NC_REL = /^(Notas de Crédito\/\d{6})\/(NC_\d{6}_\d{4}NC\d{6})_v(\d+)_(\d{14})(?:_\d+)?\.pdf$/i;
+
+function resolveRelInFileMap(fileMap, rel) {
+  if (!fileMap || !rel) return { relPath: rel, entry: null };
+  if (fileMap[rel]) return { relPath: rel, entry: fileMap[rel] };
+
+  const mNe = RE_NE_REL.exec(rel);
+  const mNc = !mNe ? RE_NC_REL.exec(rel) : null;
+  const match = mNe || mNc;
+  if (!match) return { relPath: rel, entry: null };
+
+  const prefix = `${match[1]}/${match[2]}_v`.toLowerCase();
+  const re = mNe ? RE_NE_REL : RE_NC_REL;
+  let bestKey = "";
+  let bestScore = null;
+
+  for (const key of Object.keys(fileMap)) {
+    if (!key.toLowerCase().startsWith(prefix)) continue;
+    const mk = re.exec(key);
+    const ver = mk ? Number(mk[3] || 0) : 0;
+    const ts = mk ? mk[4] || "" : "";
+    if (!bestScore || ver > bestScore.ver || (ver === bestScore.ver && ts > bestScore.ts)) {
+      bestScore = { ver, ts };
+      bestKey = key;
+    }
+  }
+  return bestKey ? { relPath: bestKey, entry: fileMap[bestKey] } : { relPath: rel, entry: null };
+}
+
 export class AppsScriptProvider {
   constructor(webAppUrl, token) {
     this.id = "apps_script";
@@ -265,11 +295,11 @@ export class AppsScriptProvider {
     const cached = this.cache.get(rel);
     if (cached) return cached;
 
-    const entry = this.fileMap ? this.fileMap[rel] : null;
+    const resolved = resolveRelInFileMap(this.fileMap, rel);
     const res = await this._call({
       action: "pdf",
-      relativePath: rel,
-      fileId: entry ? entry.id : "",
+      relativePath: resolved.relPath,
+      fileId: resolved.entry ? resolved.entry.id : "",
     });
 
     if (res.mode === "drive_link") {

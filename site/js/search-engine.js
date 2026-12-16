@@ -280,6 +280,7 @@ export function applyFilters(index, filters) {
       if (minC !== null && (ne.sigilo_lgpd || ne.valor_atual_c === null || ne.valor_atual_c < minC)) continue;
       if (maxC !== null && (ne.sigilo_lgpd || ne.valor_atual_c === null || ne.valor_atual_c > maxC)) continue;
       if (fAnexo === "sigilo_lgpd" && !ne.sigilo_lgpd) continue;
+      if (fAnexo === "favorecido_cpf" && ne.favorecido_tipo !== "CPF") continue;
       if (fAnexo === "com_pdf" && !ne.tem_pdf) continue;
       if (fAnexo === "sem_pdf" && ne.tem_pdf) continue;
       if (fAnexo === "com_processo" && !ne.tem_processo) continue;

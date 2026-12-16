@@ -198,6 +198,17 @@ body {
   color: var(--accent-emerald-text);
 }
 
+.status-pill--btn {
+  cursor: pointer;
+  font: inherit;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.topbar .status-pill--btn:hover {
+  background: rgb(255 255 255 / 0.18);
+  border-color: rgb(255 255 255 / 0.42);
+}
+
 .status-dot {
   width: 8px;
   height: 8px;

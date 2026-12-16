@@ -75,9 +75,7 @@ def _carregar_chaves_restritas(acervo_dir: Path) -> set[str]:
 
 
 def eh_pdf_restrito_lgpd(acervo_dir: Path, rel_posix: str, nome_arquivo: str) -> bool:
-    """Bloqueia qualquer PDF de pagamento direto a militar (CPF/LGPD)."""
-    if _RE_NE_CPF_NOME.match(nome_arquivo):
-        return True
+    """Bloqueia PDF apenas se sua chave estiver explicitamente listada em `chaves_restritas_lgpd`."""
     restritas = _carregar_chaves_restritas(acervo_dir)
     if not restritas:
         return False
@@ -97,8 +95,38 @@ def eh_pdf_restrito_lgpd(acervo_dir: Path, rel_posix: str, nome_arquivo: str) ->
     return False
 
 
+def _fallback_pdf_ne_nc(alvo: Path) -> Path | None:
+    """Se o timestamp/versão da NE ou NC mudou no disco, localiza a versão mais recente na mesma pasta."""
+    pasta = alvo.parent
+    if not pasta.is_dir():
+        return None
+    m_ne = gbc.RE_NE_PDF.match(alvo.name)
+    if m_ne:
+        prefixo = f"NE_{m_ne.group(1)}_{m_ne.group(2)}_v"
+        candidatos = []
+        for f in pasta.glob(f"{prefixo}*.pdf"):
+            mf = gbc.RE_NE_PDF.match(f.name)
+            if mf:
+                candidatos.append(((int(mf.group(3)), mf.group(5)), f))
+        if candidatos:
+            candidatos.sort(key=lambda item: item[0], reverse=True)
+            return candidatos[0][1]
+    m_nc = gbc.RE_NC_PDF.match(alvo.name)
+    if m_nc:
+        prefixo = f"NC_{m_nc.group(1)}_{m_nc.group(2)}_v"
+        candidatos = []
+        for f in pasta.glob(f"{prefixo}*.pdf"):
+            mf = gbc.RE_NC_PDF.match(f.name)
+            if mf:
+                candidatos.append(((int(mf.group(3)), mf.group(4)), f))
+        if candidatos:
+            candidatos.sort(key=lambda item: item[0], reverse=True)
+            return candidatos[0][1]
+    return None
+
+
 def resolver_pdf_seguro(acervo_dir: Path, rel_path: str) -> Path | None:
-    """Resolve um caminho relativo garantindo confinamento estrito às subpastas permitidas e bloqueio LGPD."""
+    """Resolve um caminho relativo garantindo confinamento estrito às subpastas permitidas."""
     limpo = urllib.parse.unquote(rel_path or "").strip().lstrip("/\\")
     if not limpo or ".." in Path(limpo).parts:
         return None
@@ -109,6 +137,13 @@ def resolver_pdf_seguro(acervo_dir: Path, rel_path: str) -> Path | None:
     alvo = (raiz / limpo).resolve()
     if not alvo.is_relative_to(raiz):
         return None
+    if not alvo.is_file():
+        alternativo = _fallback_pdf_ne_nc(alvo)
+        if alternativo is None:
+            return None
+        alvo = alternativo.resolve()
+        if not alvo.is_relative_to(raiz):
+            return None
     if not alvo.is_file() or alvo.suffix.lower() != ".pdf":
         return None
     rel_posix = alvo.relative_to(raiz).as_posix()
@@ -123,8 +158,6 @@ def _sanitizar_nome_arquivo_pdf(nome: str) -> str | None:
         return None
     base = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base).strip(" .")
     if not base.lower().endswith(".pdf"):
-        return None
-    if _RE_NE_CPF_NOME.match(base):
         return None
     return base
 

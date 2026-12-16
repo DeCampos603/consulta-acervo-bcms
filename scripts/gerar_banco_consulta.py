@@ -55,8 +55,8 @@ TG_LIVE_CSV_URL_PADRAO_2026 = (
 
 UGS_BCMS = ("160329", "167329")
 UG_LABELS = {
-    "160329": "160329 · BCMS (OGU / Ordinário)",
-    "167329": "167329 · BCMS (Fundo do Exército)",
+    "160329": "160329 · BCMS (OGU)",
+    "167329": "167329 · BCMS (FEX)",
 }
 TIPO_EMPENHO_MAP = {
     "1": "Ordinário",
@@ -1195,6 +1195,7 @@ def gerar_banco(
     cert_global_dir: Path = DEFAULT_CERT_GLOBAL,
     exercicio: int | None = None,
     usar_tg_online: bool = True,
+    ocultar_lgpd: bool = False,
 ) -> dict:
     """Constrói o banco consolidado de consulta e grava atomicamente em `saida_path`."""
     acervo_dir = Path(acervo_dir).resolve()
@@ -1510,7 +1511,7 @@ def gerar_banco(
             if valor_atual_c == 0 and raw.get("saldo_planilha") is not None:
                 valor_atual_c = to_centavos(raw.get("saldo_planilha"))
 
-        sigilo_lgpd = fav_doc_tipo == "CPF"
+        sigilo_lgpd = ocultar_lgpd and fav_doc_tipo == "CPF"
         if sigilo_lgpd:
             chaves_restritas_lgpd.add(uid)
             nes_out.append(
@@ -1597,8 +1598,9 @@ def gerar_banco(
             )
             continue
 
-        desc_segura = sanitizar_cpfs_texto(str(raw.get("descricao") or dash.get("desc") or "").strip())
-        proc_nup_seguro = sanitizar_cpfs_texto(str(raw.get("processo") or "").strip())
+        limpar_txt = sanitizar_cpfs_texto if ocultar_lgpd else (lambda s: str(s or ""))
+        desc_segura = limpar_txt(str(raw.get("descricao") or dash.get("desc") or "").strip())
+        proc_nup_seguro = limpar_txt(str(raw.get("processo") or "").strip())
         req_info = extrair_requisicao_info(desc_segura, proc_nup_seguro, ug)
         if req_info["diex_chave"]:
             diex_grupos[req_info["diex_chave"]].append(uid)
@@ -1628,9 +1630,14 @@ def gerar_banco(
                     )
                     seen_rels.add(c["caminho_relativo"])
         else:
+            rot_na = (
+                "Não aplicável (Pessoa Física / CPF)"
+                if fav_doc_tipo == "CPF"
+                else "Não aplicável (UG/Outro)"
+            )
             cert_resumo = {
                 "status": "NAO_APLICAVEL",
-                "status_rotulo": "Não aplicável (UG/Outro)",
+                "status_rotulo": rot_na,
                 "qtd_total": 0,
                 "qtd_data_exata": 0,
                 "menor_delta_dias": None,
@@ -1691,10 +1698,10 @@ def gerar_banco(
                 "papel_ug": str(deriv.get("papel") or "").strip(),
                 "modalidade": str(raw.get("modalidade_licitacao") or "").strip(),
                 "amparo": str(raw.get("amparo") or "").strip(),
-                "minuta": sanitizar_cpfs_texto(str(raw.get("minuta") or "").strip()),
-                "local_entrega": sanitizar_cpfs_texto(str(raw.get("local_entrega") or "").strip()),
-                "ordenador": sanitizar_cpfs_texto(str(raw.get("ordenador") or "").strip()),
-                "responsavel": sanitizar_cpfs_texto(str(raw.get("responsavel") or "").strip()),
+                "minuta": limpar_txt(str(raw.get("minuta") or "").strip()),
+                "local_entrega": limpar_txt(str(raw.get("local_entrega") or "").strip()),
+                "ordenador": limpar_txt(str(raw.get("ordenador") or "").strip()),
+                "responsavel": limpar_txt(str(raw.get("responsavel") or "").strip()),
                 "favorecido_tipo": fav_doc_tipo,
                 "favorecido_doc": fav_doc_fmt,
                 "favorecido_doc_limpo": fav_doc_limpo,
@@ -1900,7 +1907,7 @@ def gerar_banco(
         nds_list = sorted(nds_set)
 
         descricao_raw = str(raw.get("descricao") or cred_info.get("obj") or "").strip()
-        sigilo_lgpd_nc = texto_contem_cpf_valido(descricao_raw)
+        sigilo_lgpd_nc = ocultar_lgpd and texto_contem_cpf_valido(descricao_raw)
         if sigilo_lgpd_nc:
             chaves_restritas_lgpd.add(uid)
             for it in itens_bcms:
@@ -1918,7 +1925,7 @@ def gerar_banco(
             val_disp_out = None
         else:
             documentos_nc = documentos
-            descricao_nc = sanitizar_cpfs_texto(descricao_raw)
+            descricao_nc = sanitizar_cpfs_texto(descricao_raw) if ocultar_lgpd else descricao_raw
             val_total_out = valor_total_c
             val_bcms_out = valor_bcms_c
             val_prov_out = valor_prov_c
@@ -2032,7 +2039,7 @@ def gerar_banco(
     }
 
     json_serialized = json.dumps(banco, ensure_ascii=False, separators=(",", ":"))
-    if texto_contem_cpf_valido(json_serialized):
+    if ocultar_lgpd and texto_contem_cpf_valido(json_serialized):
         raise ValueError("Bloqueio LGPD: CPF válido detectado no banco serializado antes da gravação!")
 
     saida_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2231,6 +2238,11 @@ def main() -> int:
     parser.add_argument("--nao-copiar-certidoes", action="store_true", help="Não espelha certidões da base global")
     parser.add_argument("--offline-tg", action="store_true", help="Não consulta URL online do Tesouro Gerencial")
     parser.add_argument(
+        "--ocultar-lgpd",
+        action="store_true",
+        help="Oculta dados, valores e PDFs de NEs/NCs com CPF (modo restrito LGPD)",
+    )
+    parser.add_argument(
         "--sem-rebuild-drive",
         action="store_true",
         help="Não notifica a ponte Google Apps Script após gerar o banco",
@@ -2249,6 +2261,7 @@ def main() -> int:
         cert_global_dir=args.cert_global,
         exercicio=args.exercicio,
         usar_tg_online=not args.offline_tg,
+        ocultar_lgpd=args.ocultar_lgpd,
     )
     t = banco["meta"]["totais"]
     size_mb = saida.stat().st_size / (1024 * 1024)

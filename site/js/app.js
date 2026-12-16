@@ -70,7 +70,7 @@ const state = {
   page: 1,
   pageSize: 50,
   selectedIds: new Set(),
-  maskCpf: true,
+  maskCpf: false,
   currentItem: null,
   currentDocs: [],
   currentDocIdx: 0,
@@ -3884,6 +3884,24 @@ function wireDiexModalEvents() {
     const url = montarUrlSiteRequisicoes(state.diex.siteUrl, state.diex.data);
     window.open(url, "_blank", "noopener,noreferrer");
   });
+
+  // Alternar exibição/máscara de CPF na tela (útil para compartilhamento de tela)
+  const lgpdPill = $("lgpd-pill");
+  if (lgpdPill) {
+    const atualizarPillCpf = () => {
+      lgpdPill.textContent = state.maskCpf
+        ? "🔒 Acesso Restrito · CPF Mascarado"
+        : "🔑 Acesso Restrito · CPF Visível";
+      lgpdPill.setAttribute("aria-pressed", String(state.maskCpf));
+    };
+    atualizarPillCpf();
+    lgpdPill.addEventListener("click", () => {
+      state.maskCpf = !state.maskCpf;
+      atualizarPillCpf();
+      if (state.index) renderResults();
+      if (state.currentItem) renderModalDetails(state.currentItem);
+    });
+  }
 
   // Colar link ou código da chave uma única vez direto na tela de abertura
   const formChave = $("gate-chave-form");

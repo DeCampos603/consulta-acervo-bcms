@@ -52,7 +52,7 @@ function doGet() {
   return jsonOut_({
     ok: true,
     service: "BCMS Acervo Drive Bridge",
-    version: "1.4.0",
+    version: "1.5.0",
     capabilities: { uploadCertidao: true, uploadRequisicao: true, saveProcesso: true },
     hint: "Use POST JSON (Content-Type: text/plain) com action e token."
   });
@@ -380,7 +380,6 @@ function sanitizePdfFilename_(raw) {
   if (!name || name.indexOf("..") !== -1) return "";
   name = name.replace(/[<>:"|?*\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "");
   if (!/\.pdf$/i.test(name)) return "";
-  if (/^NE_\d{6}_\d{4}NE\d{6}_v\d+_\d{11}_/i.test(name)) return "";
   return name;
 }
 
@@ -478,6 +477,36 @@ function resolveAuthorizedEntry_(filesMap, relPath, targetId) {
       }
     }
   }
+  if (relPath) {
+    var reNe = /^(Empenhos(?: GVA)?\/\d{6})\/(NE_\d{6}_\d{4}NE\d{6})_v(\d+)_.*?(\d{14})(?:_\d+)?\.pdf$/i;
+    var reNc = /^(Notas de Crédito\/\d{6})\/(NC_\d{6}_\d{4}NC\d{6})_v(\d+)_(\d{14})(?:_\d+)?\.pdf$/i;
+    var mNe = reNe.exec(relPath);
+    var mNc = !mNe ? reNc.exec(relPath) : null;
+    var m = mNe || mNc;
+    if (m) {
+      var prefix = (m[1] + "/" + m[2] + "_v").toLowerCase();
+      var re = mNe ? reNe : reNc;
+      var allKeys = Object.keys(filesMap);
+      var bestKey = "";
+      var bestVer = -1;
+      var bestTs = "";
+      for (var k = 0; k < allKeys.length; k++) {
+        var cand = allKeys[k];
+        if (cand.toLowerCase().indexOf(prefix) !== 0) continue;
+        var mc = re.exec(cand);
+        var ver = mc ? parseInt(mc[3], 10) : 0;
+        var ts = mc ? String(mc[4] || "") : "";
+        if (!bestKey || ver > bestVer || (ver === bestVer && ts > bestTs)) {
+          bestKey = cand;
+          bestVer = ver;
+          bestTs = ts;
+        }
+      }
+      if (bestKey) {
+        return { relPath: bestKey, entry: filesMap[bestKey] };
+      }
+    }
+  }
   return null;
 }
 
@@ -491,11 +520,11 @@ function buildRestrictedMap_(databaseJson) {
 }
 
 function isRestrictedPdf_(relPath, fileName, restrictedMap) {
+  if (!restrictedMap || Object.keys(restrictedMap).length === 0) {
+    return false;
+  }
   var name = String(fileName || "");
   var rel = String(relPath || "");
-  if (/^NE_\d{6}_\d{4}NE\d{6}_v\d+_\d{11}_/i.test(name)) {
-    return true;
-  }
   var mNe = (rel + " " + name).match(/(160329|167329)_(\d{4}NE\d{6})/i);
   if (mNe && restrictedMap[(mNe[1] + ":" + mNe[2]).toUpperCase()]) {
     return true;
