@@ -1,11 +1,10 @@
 /* ==========================================================================
    DESIGN TOKENS — ACERVO DIGITAL SIAFI (BCMS 2026)
-   Fase B: Paleta unificada Petróleo e Mostarda (ui/v1) via light-dark()
-   Depende de ui/v1/bcms-tokens.css e ui/v1/bcms-base.css.
+   Fase C: Paleta unificada Petróleo e Mostarda (ui/v1) 100% light-dark()
+   Depende de ui/v1/bcms-tokens.css e ui/v1/bcms-base.css. Zero [data-theme].
    ========================================================================== */
 
-:root,
-:root[data-theme] {
+:root {
   --font-sans: var(--bcms-fonte);
   --font-mono: var(--bcms-mono);
 
