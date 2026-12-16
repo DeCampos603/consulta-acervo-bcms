@@ -824,24 +824,30 @@ body {
 }
 
 .data-table {
-  --col-check-w: 36px;
+  --col-check-w: 34px;
   width: 100%;
-  min-width: 960px;
+  min-width: 0;
   table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   text-align: left;
-  font-size: clamp(0.76rem, 0.72rem + 0.14vw, 0.875rem);
+  font-size: clamp(0.6875rem, 0.54rem + 0.28vw, 0.84rem);
 }
 
 .data-table col.col-check { width: var(--col-check-w); }
-.data-table col.col-doc { width: 148px; }
-.data-table col.col-date { width: 102px; }
-.data-table col.col-entity { width: auto; }
-.data-table col.col-class { width: 20%; }
-.data-table col.col-status { width: 15%; }
-.data-table col.col-val { width: 132px; }
-.data-table col.col-actions { width: 108px; }
+.data-table col.col-doc { width: 13%; }
+.data-table col.col-date { width: 8.5%; }
+.data-table col.col-entity { width: 24.5%; }
+.data-table col.col-class { width: 18%; }
+.data-table col.col-status { width: 13%; }
+.data-table col.col-val { width: 12%; }
+.data-table col.col-actions { width: 11%; }
+
+@media (max-width: 680px) {
+  .data-table {
+    min-width: 640px;
+  }
+}
 
 /* Primeira coluna fixa (checkbox + nº do documento) em rolagem horizontal */
 .data-table :is(th, td):first-child {
@@ -878,13 +884,15 @@ body {
 }
 
 .data-table thead tr.table-sort-row th {
-  padding: clamp(8px, 0.7vw, 11px) clamp(6px, 0.75vw, 12px);
+  padding: clamp(6px, 0.5vw, 10px) clamp(4px, 0.5vw, 10px);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: var(--fs-xs);
+  font-size: clamp(0.625rem, 0.5rem + 0.2vw, 0.75rem);
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.025em;
+  line-height: 1.2;
+  white-space: normal;
   border-bottom: 1px solid var(--border-default);
   vertical-align: middle;
 }
@@ -1010,11 +1018,18 @@ th[aria-sort="descending"] .sort-ind {
 }
 
 .data-table td {
-  padding: clamp(7px, 0.7vw, 11px) clamp(6px, 0.75vw, 12px);
+  padding: clamp(5px, 0.45vw, 9px) clamp(4px, 0.5vw, 9px);
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: top;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.gate__chave-form {
+  display: grid;
+  gap: var(--sp-2);
+  width: 100%;
+  margin-top: var(--sp-3);
 }
 
 .cell-val {

@@ -16,8 +16,8 @@
   <link rel="preload" href="ui/v1/fontes/Inter-Bold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="ui/v1/bcms-tokens.css">
   <link rel="stylesheet" href="ui/v1/bcms-base.css">
-  <link rel="stylesheet" href="design-tokens.css?v=20261216c">
-  <link rel="stylesheet" href="styles.css?v=20261216c">
+  <link rel="stylesheet" href="design-tokens.css?v=20261216d">
+  <link rel="stylesheet" href="styles.css?v=20261216d">
   <script src="ui/v1/bcms-tema.js" defer></script>
 </head>
 <body>
@@ -81,6 +81,11 @@
             <h2 id="gate-erro-titulo" class="gate__titulo"></h2>
             <p id="gate-erro-texto" class="gate__texto"></p>
             <button id="gate-tentar" type="button" class="btn btn-primary hidden">Tentar de novo</button>
+            <form id="gate-chave-form" class="gate__chave-form" autocomplete="off">
+              <label for="gate-chave-input" class="bcms-vh">Link ou chave de acesso do Acervo</label>
+              <input id="gate-chave-input" class="bcms-entrada" type="password" placeholder="Cole o link com #acesso=… (fica salvo neste aparelho)" spellcheck="false">
+              <button type="submit" class="btn btn-primary">Salvar e abrir</button>
+            </form>
           </div>
         </div>
       </section>

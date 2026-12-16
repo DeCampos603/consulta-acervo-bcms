@@ -202,10 +202,14 @@ function lerChave() {
  * não pedir o link de novo.
  */
 function guardarChave({ u, t }) {
-  // TODO(human): decidir onde a chave fica. Hoje: só nesta aba (sessionStorage).
+  // Persiste na aba e no aparelho (localStorage) para que futuros acessos
+  // (inclusive pelo Portal BCMS) abram direto sem precisar do link do grupo novamente.
   try {
     sessionStorage.setItem(STORAGE_KEYS.appsUrlSession, u);
     sessionStorage.setItem(STORAGE_KEYS.appsTokenSession, t);
+  } catch {}
+  try {
+    localStorage.setItem(STORAGE_KEYS.chaveAparelho, JSON.stringify({ u, t }));
   } catch {}
 }
 
@@ -3877,6 +3881,30 @@ function wireDiexModalEvents() {
     const url = montarUrlSiteRequisicoes(state.diex.siteUrl, state.diex.data);
     window.open(url, "_blank", "noopener,noreferrer");
   });
+
+  // Colar link ou código da chave uma única vez direto na tela de abertura
+  const formChave = $("gate-chave-form");
+  if (formChave) {
+    formChave.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = $("gate-chave-input");
+      const bruto = String(input?.value || "").trim();
+      const hashCandidato = bruto.includes("#")
+        ? bruto.slice(bruto.indexOf("#"))
+        : bruto.startsWith("acesso=")
+          ? `#${bruto}`
+          : `#acesso=${bruto}`;
+      const decodificada = decodeAccessPayload(hashCandidato);
+      if (!decodificada) {
+        showToast("Link ou chave inválida. Cole o link completo com #acesso=…");
+        input?.focus();
+        return;
+      }
+      if (input) input.value = "";
+      guardarChave(decodificada);
+      await abrirCom(new AppsScriptProvider(decodificada.u, decodificada.t));
+    });
+  }
 
   window.addEventListener("pagehide", saveDiexDraftSession);
   document.addEventListener("visibilitychange", () => {
