@@ -47,7 +47,6 @@ import {
 } from "./diex-builder.js";
 
 const STORAGE_KEYS = {
-  theme: "bcms_consulta_theme",
   appsUrl: "bcms_apps_url",
   appsUrlSession: "bcms_apps_url_session",
   appsTokenSession: "bcms_apps_token_session",
@@ -121,23 +120,6 @@ function showToast(msg, durationMs = 3800) {
   el.classList.remove("hidden");
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => el.classList.add("hidden"), durationMs);
-}
-
-function setTheme(theme) {
-  const alvo = theme === "light" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", alvo);
-  $("btn-theme").textContent = alvo === "light" ? "Tema Escuro" : "Tema Claro";
-  try {
-    localStorage.setItem(STORAGE_KEYS.theme, alvo);
-  } catch {}
-}
-
-function initTheme() {
-  let saved = "dark";
-  try {
-    saved = localStorage.getItem(STORAGE_KEYS.theme) || "dark";
-  } catch {}
-  setTheme(saved);
 }
 
 // ---------- Abertura: sem tela de login, o acervo carrega pelo link com a chave ----------
@@ -1423,11 +1405,6 @@ async function loadModalPdfAt(idx) {
 }
 
 function wireEvents() {
-  $("btn-theme").addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme");
-    setTheme(cur === "light" ? "dark" : "light");
-  });
-
   $("gate-tentar").addEventListener("click", () => {
     if (provedorDaAbertura) abrirCom(provedorDaAbertura);
   });
@@ -3908,7 +3885,6 @@ function wireDiexModalEvents() {
 }
 
 async function bootstrap() {
-  initTheme();
   wireEvents();
   mostrarCarregando();
 

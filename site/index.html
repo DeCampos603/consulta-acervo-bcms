@@ -1,14 +1,18 @@
 <!DOCTYPE html>
-<html lang="pt-BR" data-theme="dark">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>try{var t=new URLSearchParams(location.search).get("tema")||localStorage.getItem("bcms.tema");if(t==="light"||t==="dark")document.querySelector('meta[name="color-scheme"]').content=t}catch(e){}</script>
+  <script src="ui/ponte/bcms-ponte-legado.js"></script>
   <meta name="robots" content="noindex, nofollow">
   <meta name="description" content="Sistema institucional de consulta, pesquisa e download de Notas de Empenho (NE), Notas de Crédito (NC), Requisições e Processos Escaneados do BCMS — conectado ao Google Drive privado.">
   <title>Acervo Digital SIAFI — Consulta de Empenhos e Créditos · BCMS</title>
   <link rel="icon" type="image/png" href="assets/BCMS.png">
   <link rel="stylesheet" href="design-tokens.css?v=20261209">
   <link rel="stylesheet" href="styles.css?v=20261215">
+  <script src="ui/v1/bcms-tema.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Pular para o conteúdo principal</a>
@@ -32,8 +36,8 @@
         <span id="lgpd-pill" class="status-pill" title="NEs e NCs de pagamento direto a militares têm CPF, dados pessoais, valores e PDFs ocultados na origem">
           🔒 LGPD: Dados Militares Ocultos
         </span>
-        <button id="btn-theme" type="button" class="btn btn-sm" title="Alternar entre tema escuro e tema claro">
-          Tema Claro
+        <button id="btn-theme" type="button" class="btn btn-sm" data-bcms-tema title="Alternar entre tema claro e tema escuro">
+          Alternar Tema
         </button>
         <button id="btn-share-link" type="button" class="btn btn-sm btn-primary hidden" title="Gerar e copiar link direto de 1 clique para compartilhar no grupo do batalhão">
           Copiar Link p/ Grupo
@@ -984,6 +988,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="js/vendor/pdf-lib.min.js?v=1.17.1"></script>
-  <script type="module" src="js/app.js?v=20261215"></script>
+  <script type="module" src="js/app.js?v=20261216a"></script>
 </body>
 </html>
