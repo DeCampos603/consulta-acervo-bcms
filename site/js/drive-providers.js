@@ -154,13 +154,14 @@ export class LocalApiProvider {
     return data;
   }
 
-  async uploadRequisicao({ ug, neChaves = [], fileName, bytes }) {
+  async uploadRequisicao({ ug, neChaves = [], tipoDiex = "REQUISICAO", fileName, bytes }) {
     const res = await fetch("/api/local/requisicoes/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ug,
         ne_chaves: neChaves,
+        tipo_diex: tipoDiex,
         filename: fileName,
         data_base64: uint8ArrayToBase64(bytes),
       }),
@@ -332,12 +333,13 @@ export class AppsScriptProvider {
     }
   }
 
-  async uploadRequisicao({ ug, neChaves = [], fileName, bytes }) {
+  async uploadRequisicao({ ug, neChaves = [], tipoDiex = "REQUISICAO", fileName, bytes }) {
     try {
       const res = await this._call({
         action: "upload_requisicao",
         ug,
         neChaves,
+        tipoDiex,
         fileName,
         dataBase64: uint8ArrayToBase64(bytes),
       });

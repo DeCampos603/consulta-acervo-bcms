@@ -63,10 +63,11 @@ const DIAS_EXTENSO = [
 ];
 
 function getPdfLib() {
-  if (!window.PDFLib) {
+  const lib = globalThis.PDFLib || (typeof window !== "undefined" ? window.PDFLib : null);
+  if (!lib) {
     throw new Error("Biblioteca pdf-lib não carregada. Recarregue a página.");
   }
-  return window.PDFLib;
+  return lib;
 }
 
 export function toWinAnsiSafe(text) {
@@ -670,7 +671,7 @@ export async function gerarCarimboPngBytes(numero = null) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-function drawCarimboOnRotatedPage(page, pngImg) {
+export function drawCarimboOnRotatedPage(page, pngImg) {
   const { degrees } = getPdfLib();
   const { width, height } = page.getSize();
   const rot = ((page.getRotation()?.angle || 0) % 360 + 360) % 360;

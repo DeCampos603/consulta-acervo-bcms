@@ -52,7 +52,7 @@ function doGet() {
   return jsonOut_({
     ok: true,
     service: "BCMS Acervo Drive Bridge",
-    version: "1.3.0",
+    version: "1.4.0",
     capabilities: { uploadCertidao: true, uploadRequisicao: true, saveProcesso: true },
     hint: "Use POST JSON (Content-Type: text/plain) com action e token."
   });
@@ -293,11 +293,19 @@ function handleUploadRequisicao_(rootFolder, req) {
     if (mFn2) nesNorm.push(mFn2[1] + "_" + mFn2[2].toUpperCase());
   }
 
+  var tipoRaw = String(req.tipoDiex || "REQUISICAO").trim().toUpperCase();
+  var subMap = {
+    REQUISICAO: { pasta: "REQUISICOES_INICIAIS", prefixo: "Requisicao_Inicial" },
+    REFORCO: { pasta: "REFORCOS", prefixo: "Reforco" },
+    ANULACAO: { pasta: "ANULACOES", prefixo: "Anulacao" }
+  };
+  var tipoCfg = subMap[tipoRaw] || subMap.REQUISICAO;
+
   var mAno = String(rootFolder.getName() || "").match(/(20\d{2})/);
   var ano = mAno ? mAno[1] : "2026";
   var reqBaseName = "REQUISICOES_REFORCO_ANULACAO_" + ano;
   var reqBaseFolder = getOrCreateSubfolder_(rootFolder, reqBaseName);
-  var iniciaisFolder = getOrCreateSubfolder_(reqBaseFolder, "REQUISICOES_INICIAIS");
+  var iniciaisFolder = getOrCreateSubfolder_(reqBaseFolder, tipoCfg.pasta);
 
   var baseName;
   if (reUgNe.test(safeName)) {
@@ -305,10 +313,10 @@ function handleUploadRequisicao_(rootFolder, req) {
   } else if (nesNorm.length) {
     var primeiraNe = nesNorm[0].split("_")[1];
     var sufixo = nesNorm.length > 1 ? "_+" + (nesNorm.length - 1) + "NEs" : "";
-    baseName = "Requisicao_Inicial_" + ugNorm + "_" + primeiraNe + sufixo + ".pdf";
+    baseName = tipoCfg.prefixo + "_" + ugNorm + "_" + primeiraNe + sufixo + ".pdf";
   } else {
     var stemLimpo = safeName.replace(/\.pdf$/i, "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 40) || "Doc";
-    baseName = "Requisicao_Inicial_" + ugNorm + "_" + stemLimpo + ".pdf";
+    baseName = tipoCfg.prefixo + "_" + ugNorm + "_" + stemLimpo + ".pdf";
   }
 
   var finalName = baseName;
@@ -321,7 +329,7 @@ function handleUploadRequisicao_(rootFolder, req) {
 
   var blob = Utilities.newBlob(bytes, "application/pdf", finalName);
   var created = iniciaisFolder.createFile(blob);
-  var relPath = reqBaseName + "/REQUISICOES_INICIAIS/" + finalName;
+  var relPath = reqBaseName + "/" + tipoCfg.pasta + "/" + finalName;
   upsertMapEntry_(rootFolder, relPath, created.getId(), bytes.length);
   return {
     ok: true,

@@ -404,3 +404,58 @@ def test_servidor_local_upload_requisicao_nao_sobrescreve(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_salvar_diex_reforco_e_anulacao_subpastas(tmp_path: Path):
+    acervo = tmp_path / "Acervo-Empenhos-BCMS-2026"
+    acervo.mkdir(parents=True)
+    pdf_raw = _pdf_simples("DIEx Reforco / Anulacao")
+    r_ref = srv.salvar_requisicao_local(
+        acervo, ug="160329", ne_chaves=["160329_2026NE000330"], filename="Reforco.pdf", raw_bytes=pdf_raw, tipo_diex="REFORCO"
+    )
+    r_anu = srv.salvar_requisicao_local(
+        acervo, ug="167329", ne_chaves=["167329_2026NE000010"], filename="Anulacao.pdf", raw_bytes=pdf_raw, tipo_diex="ANULACAO"
+    )
+    assert r_ref["caminho_relativo"] == "REQUISICOES_REFORCO_ANULACAO_2026/REFORCOS/Reforco_160329_2026NE000330.pdf"
+    assert r_anu["caminho_relativo"] == "REQUISICOES_REFORCO_ANULACAO_2026/ANULACOES/Anulacao_167329_2026NE000010.pdf"
+    assert (acervo / r_ref["caminho_relativo"]).is_file()
+    assert (acervo / r_anu["caminho_relativo"]).is_file()
+
+
+def test_diex_builder_node_gera_3_tipos_pdfs_validos(tmp_path: Path):
+    import os
+    import subprocess
+
+    env = os.environ.copy()
+    env["DIEX_OUT_DIR"] = str(tmp_path)
+    proc = subprocess.run(
+        ["node", str(PROJETO / "tests" / "test_diex_builder.mjs")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"Falha Node test_diex_builder.mjs:\n{proc.stdout}\n{proc.stderr}"
+
+    d_req = pymupdf.open(tmp_path / "diex_req.pdf")
+    txt_req = "\n".join(pg.get_text() for pg in d_req)
+    assert "IG 12-02" in txt_req
+    assert "Lei 14.133/2021" in txt_req
+    assert "DESPACHO" in txt_req
+    assert "FOWLER" in txt_req and "WANDERCLEIDSON" in txt_req
+    assert "2026NC000099" in txt_req
+    d_req.close()
+
+    d_ref = pymupdf.open(tmp_path / "diex_ref.pdf")
+    assert len(d_ref) >= 2, "Reforço com 14 itens deve paginar automaticamente"
+    txt_ref = "\n".join(pg.get_text() for pg in d_ref)
+    assert "Decreto 93.872/1986" in txt_ref
+    assert "Página 2 de" in d_ref[1].get_text()
+    d_ref.close()
+
+    d_anu = pymupdf.open(tmp_path / "diex_anu.pdf")
+    txt_anu = "\n".join(pg.get_text() for pg in d_anu)
+    assert "Solicitação de anulação de empenho" in txt_anu
+    assert "art. 38 da Lei 4.320/1964" in txt_anu
+    d_anu.close()

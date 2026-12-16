@@ -224,14 +224,22 @@ def salvar_certidao_local(
     }
 
 
+_TIPO_DIEX_SUBPASTA = {
+    "REQUISICAO": ("REQUISICOES_INICIAIS", "Requisicao_Inicial"),
+    "REFORCO": ("REFORCOS", "Reforco"),
+    "ANULACAO": ("ANULACOES", "Anulacao"),
+}
+
+
 def salvar_requisicao_local(
     acervo_dir: Path,
     ug: str,
     ne_chaves: list[str],
     filename: str,
     raw_bytes: bytes,
+    tipo_diex: str = "REQUISICAO",
 ) -> dict:
-    """Salva requisição assinada escaneada em `REQUISICOES_REFORCO_ANULACAO_<ANO>/REQUISICOES_INICIAIS/`."""
+    """Salva DIEx em `REQUISICOES_REFORCO_ANULACAO_<ANO>/<REQUISICOES_INICIAIS|REFORCOS|ANULACOES>/`."""
     nome_seguro = _sanitizar_nome_arquivo_pdf(filename)
     if not nome_seguro:
         raise ValueError("Nome de arquivo PDF inválido.")
@@ -239,6 +247,9 @@ def salvar_requisicao_local(
         raise ValueError("Conteúdo não é um PDF válido.")
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise ValueError("PDF excede o limite de 25 MB.")
+
+    tipo_norm = str(tipo_diex or "REQUISICAO").strip().upper()
+    subpasta, prefixo_arq = _TIPO_DIEX_SUBPASTA.get(tipo_norm, _TIPO_DIEX_SUBPASTA["REQUISICAO"])
 
     raiz = acervo_dir.resolve()
     ano = gbc.inferir_exercicio(raiz)
@@ -269,7 +280,7 @@ def salvar_requisicao_local(
         if m_fn:
             nes_norm.append(f"{m_fn.group(1)}_{m_fn.group(2).upper()}")
 
-    dest_dir = raiz / f"REQUISICOES_REFORCO_ANULACAO_{ano}" / "REQUISICOES_INICIAIS"
+    dest_dir = raiz / f"REQUISICOES_REFORCO_ANULACAO_{ano}" / subpasta
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     if _RE_UG_NE.search(nome_seguro):
@@ -277,10 +288,10 @@ def salvar_requisicao_local(
     elif nes_norm:
         primeira_ne = nes_norm[0].split("_", 1)[1]
         sufixo = f"_+{len(nes_norm) - 1}NEs" if len(nes_norm) > 1 else ""
-        base_name = f"Requisicao_Inicial_{ug_norm}_{primeira_ne}{sufixo}.pdf"
+        base_name = f"{prefixo_arq}_{ug_norm}_{primeira_ne}{sufixo}.pdf"
     else:
         stem_limpo = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(nome_seguro).stem)[:40] or "Doc"
-        base_name = f"Requisicao_Inicial_{ug_norm}_{stem_limpo}.pdf"
+        base_name = f"{prefixo_arq}_{ug_norm}_{stem_limpo}.pdf"
 
     alvo = (dest_dir / base_name).resolve()
     if not alvo.is_relative_to(dest_dir.resolve()):
@@ -478,6 +489,7 @@ class ConsultaRequestHandler(SimpleHTTPRequestHandler):
                     ne_chaves=body.get("ne_chaves") if isinstance(body.get("ne_chaves"), list) else [],
                     filename=body.get("filename") or "",
                     raw_bytes=raw_bytes,
+                    tipo_diex=body.get("tipo_diex") or "REQUISICAO",
                 )
                 self._send_json(200, res)
                 return

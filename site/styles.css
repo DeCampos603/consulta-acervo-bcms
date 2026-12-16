@@ -1840,3 +1840,122 @@ th[aria-sort="descending"] .sort-ind {
     grid-template-columns: 1fr;
   }
 }
+
+.diex-items-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diex-forn-card,
+.diex-anu-card {
+  padding: 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diex-item-row {
+  padding: 8px;
+  border-radius: var(--r-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diex-item-grid {
+  display: grid;
+  grid-template-columns: 58px 54px 80px 80px 108px auto;
+  gap: 6px;
+  align-items: end;
+}
+
+@media (max-width: 720px) {
+  .diex-item-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+/* ---------- Abertura: carregando o sistema / erro de acesso ---------- */
+.gate {
+  min-height: min(72vh, 560px);
+  display: grid;
+  place-items: center;
+  padding: var(--sp-8) var(--sp-4);
+}
+.gate__cartao {
+  width: min(100%, 460px);
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-4);
+  text-align: center;
+}
+.gate__brasao {
+  width: 88px;
+  height: auto;
+}
+.gate__estado {
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+}
+.gate__titulo {
+  margin: 0;
+  font-size: var(--fs-xl);
+  color: var(--text-primary);
+}
+.gate__estado--erro .gate__titulo {
+  color: var(--accent-amber-text);
+}
+.gate__texto {
+  margin: 0;
+  max-width: 40ch;
+  color: var(--text-secondary);
+  font-size: var(--fs-md);
+}
+.gate__barra {
+  width: min(100%, 240px);
+  height: 4px;
+  margin-top: var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.gate__barra span {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-blue);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gate__brasao {
+    animation: gate-entra 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .gate__estado:not(.hidden) {
+    animation: gate-entra 450ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
+  }
+  .gate__barra span {
+    animation: gate-barra 1.3s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  }
+}
+@keyframes gate-entra {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+@keyframes gate-barra {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}

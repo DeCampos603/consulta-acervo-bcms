@@ -10,12 +10,7 @@ import {
   sanitizeCsvCell,
   triggerBlobDownload,
 } from "./config.js";
-import {
-  AppsScriptProvider,
-  GoogleOAuthDriveProvider,
-  LocalApiProvider,
-  LocalFolderProvider,
-} from "./drive-providers.js";
+import { AppsScriptProvider, LocalApiProvider } from "./drive-providers.js";
 import { applyFilters, buildSearchIndex, createDefaultFilters } from "./search-engine.js";
 import { buildZipBlob } from "./zip-writer.js";
 import {
@@ -29,18 +24,42 @@ import {
   montarProcessoPdf,
   validarCronologiaDatas,
 } from "./process-builder.js";
+import {
+  AUTORIDADES_PADRAO,
+  FINALIDADES,
+  FUNDAMENTOS_DISPENSA,
+  FUNDAMENTOS_INEXIGIBILIDADE,
+  MODALIDADES,
+  MOTIVOS_ANULACAO,
+  MOTIVOS_REFORCO,
+  POSTOS,
+  REQUISITANTES,
+  TIPOS_EMPENHO,
+  TIPOS_UNIDADE,
+  UNIDADES_MEDIDA,
+  gerarDiexPdf,
+  inferirDadosDiexDasNes,
+  montarUrlSiteRequisicoes,
+  parseQuantidadeNum,
+  parseValorReaisParaCentavos,
+  recalcularTotaisDiex,
+  validarDadosDiex,
+} from "./diex-builder.js";
 
 const STORAGE_KEYS = {
   theme: "bcms_consulta_theme",
   appsUrl: "bcms_apps_url",
   appsUrlSession: "bcms_apps_url_session",
   appsTokenSession: "bcms_apps_token_session",
+  chaveAparelho: "bcms_acervo_chave",
   oauthClient: "bcms_oauth_client",
   oauthFolder: "bcms_oauth_folder",
   procSignatario: "bcms_proc_signatario",
   procCarimbo: "bcms_proc_carimbo_ativo",
   procCarimboNum: "bcms_proc_carimbo_num",
   procDraftSession: "bcms_proc_draft_v1",
+  diexPrefs: "bcms_diex_prefs_v1",
+  diexDraftSession: "bcms_diex_draft_v1",
 };
 
 const state = {
@@ -83,6 +102,15 @@ const state = {
     outputFilename: "",
     outputUrl: "",
   },
+  diex: {
+    data: null,
+    siteUrl: APP_PUBLIC_CONFIG.defaultRequisicoesSiteUrl,
+    outputBytes: null,
+    outputFilename: "",
+    outputUrl: "",
+    openedFromProcessModal: false,
+    triggerEl: null,
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -112,29 +140,106 @@ function initTheme() {
   setTheme(saved);
 }
 
-function setConnectError(msg = "") {
-  const box = $("connect-error");
-  if (!msg) {
-    box.classList.add("hidden");
-    box.textContent = "";
-  } else {
-    box.textContent = msg;
-    box.classList.remove("hidden");
+// ---------- Abertura: sem tela de login, o acervo carrega pelo link com a chave ----------
+
+const ERRO_SEM_CHAVE = {
+  titulo: "Acesse pelo link com a chave",
+  texto:
+    "Para abrir o Acervo, use o link com a chave de acesso que foi fornecido a você (no grupo ou pelo Portal de Sistemas do BCMS).",
+  tentar: false,
+};
+
+const ERRO_SESSAO_ENCERRADA = {
+  titulo: "Sessão encerrada",
+  texto: "Para voltar ao Acervo, abra de novo o link com a chave de acesso.",
+  tentar: false,
+};
+
+/** Traduz a falha de carga numa mensagem para quem está usando. */
+function classificarErro(err) {
+  const msg = String(err?.message || err || "");
+  if (/token de acesso inválido/i.test(msg)) {
+    return {
+      titulo: "Chave de acesso inválida",
+      texto: "A chave deste link não vale mais. Peça o link atualizado do Acervo e abra por ele.",
+      tentar: false,
+    };
   }
+  // Mensagens de falha de rede do Chrome, do Firefox e do Safari, nessa ordem.
+  if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+    return {
+      titulo: "Sem conexão com o acervo",
+      texto: "O servidor do acervo não respondeu. Confira a internet e tente de novo.",
+      tentar: true,
+    };
+  }
+  return {
+    titulo: "Não foi possível carregar o acervo",
+    texto: msg || "Erro desconhecido.",
+    tentar: true,
+  };
 }
 
-function switchConnectMode(mode) {
-  const tabs = [
-    ["apps", "tab-mode-apps", "panel-mode-apps"],
-    ["oauth", "tab-mode-oauth", "panel-mode-oauth"],
-    ["folder", "tab-mode-folder", "panel-mode-folder"],
-  ];
-  for (const [key, tabId, panelId] of tabs) {
-    const active = key === mode;
-    $(tabId).setAttribute("aria-selected", active ? "true" : "false");
-    $(panelId).classList.toggle("hidden", !active);
+function mostrarCarregando(passo = "Conectando ao acervo…") {
+  $("connect-section").classList.remove("hidden");
+  $("gate-carregando").classList.remove("hidden");
+  $("gate-erro").classList.add("hidden");
+  $("gate-passo").textContent = passo;
+  $("conn-status-text").textContent = "Carregando…";
+}
+
+function mostrarErroAbertura({ titulo, texto, tentar }) {
+  $("connect-section").classList.remove("hidden");
+  $("gate-carregando").classList.add("hidden");
+  $("gate-erro").classList.remove("hidden");
+  $("gate-erro-titulo").textContent = titulo;
+  $("gate-erro-texto").textContent = texto;
+  $("gate-tentar").classList.toggle("hidden", !tentar);
+  $("conn-status-text").textContent = "Desconectado";
+}
+
+/** Chave da sessão atual: { u, t } ou null. Procura na aba e depois no aparelho. */
+function lerChave() {
+  for (const ler of [
+    () => ({
+      u: sessionStorage.getItem(STORAGE_KEYS.appsUrlSession),
+      t: sessionStorage.getItem(STORAGE_KEYS.appsTokenSession),
+    }),
+    () => JSON.parse(localStorage.getItem(STORAGE_KEYS.chaveAparelho) || "null") || {},
+  ]) {
+    try {
+      const { u, t } = ler();
+      if (typeof u === "string" && u && typeof t === "string" && t) return { u, t };
+    } catch {}
   }
-  setConnectError("");
+  return null;
+}
+
+/**
+ * Guarda a chave que chegou pelo link (#acesso=...), para um recarregar da página
+ * não pedir o link de novo.
+ */
+function guardarChave({ u, t }) {
+  // TODO(human): decidir onde a chave fica. Hoje: só nesta aba (sessionStorage).
+  try {
+    sessionStorage.setItem(STORAGE_KEYS.appsUrlSession, u);
+    sessionStorage.setItem(STORAGE_KEYS.appsTokenSession, t);
+  } catch {}
+}
+
+function esquecerChave() {
+  try {
+    sessionStorage.removeItem(STORAGE_KEYS.appsUrlSession);
+    sessionStorage.removeItem(STORAGE_KEYS.appsTokenSession);
+    localStorage.removeItem(STORAGE_KEYS.chaveAparelho);
+  } catch {}
+}
+
+let provedorDaAbertura = null; // para o botão "Tentar de novo"
+
+async function abrirCom(provider) {
+  provedorDaAbertura = provider;
+  return connectWithProvider(provider);
 }
 
 function setConnectedUI(connected, statusLabel = "") {
@@ -157,31 +262,19 @@ function setConnectedUI(connected, statusLabel = "") {
     : "Desconectado do Drive";
 }
 
-async function connectWithProvider(provider, buttonEl = null) {
-  setConnectError("");
-  const origText = buttonEl ? buttonEl.textContent : "";
-  if (buttonEl) {
-    buttonEl.disabled = true;
-    buttonEl.classList.add("is-loading");
-    buttonEl.textContent = "Conectando...";
-  }
+async function connectWithProvider(provider) {
+  mostrarCarregando();
   try {
-    const res = await provider.loadDatabase((stepMsg) => {
-      if (buttonEl) buttonEl.textContent = stepMsg;
-    });
+    const res = await provider.loadDatabase((passo) => mostrarCarregando(passo));
     if (!res || !res.database || !Array.isArray(res.database.empenhos)) {
       throw new Error("Formato inválido de banco_consulta_bcms.json.");
     }
     state.provider = provider;
     applyLoadedDatabase(res.database, res.label || provider.label);
+    return true;
   } catch (err) {
-    setConnectError(err?.message || String(err));
-  } finally {
-    if (buttonEl) {
-      buttonEl.disabled = false;
-      buttonEl.classList.remove("is-loading");
-      buttonEl.textContent = origText;
-    }
+    mostrarErroAbertura(classificarErro(err));
+    return false;
   }
 }
 
@@ -1072,6 +1165,7 @@ function renderModalDetails(item) {
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn btn-sm btn-primary" data-proc-id="${escapeHtml(item.id)}">Montar Processo desta NE</button>
+          <button type="button" class="btn btn-sm" data-diex-ne="${escapeHtml(item.id)}">Gerar DIEx (Req./Ref./Anul.)</button>
           ${
             siblings.length
               ? `<button type="button" class="btn btn-sm btn-emerald" data-proc-group="${escapeHtml(item.id)}">Montar Processo do DIEx (${siblings.length + 1} NEs)</button>`
@@ -1334,51 +1428,8 @@ function wireEvents() {
     setTheme(cur === "light" ? "dark" : "light");
   });
 
-  $("tab-mode-apps").addEventListener("click", () => switchConnectMode("apps"));
-  $("tab-mode-oauth").addEventListener("click", () => switchConnectMode("oauth"));
-  $("tab-mode-folder").addEventListener("click", () => switchConnectMode("folder"));
-
-  $("panel-mode-apps").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const url = $("input-apps-url").value.trim();
-    const token = $("input-apps-token").value.trim();
-    if (!url || !token) return;
-    if ($("chk-remember-apps").checked) {
-      try {
-        localStorage.setItem(STORAGE_KEYS.appsUrl, url);
-        sessionStorage.setItem(STORAGE_KEYS.appsUrlSession, url);
-        sessionStorage.setItem(STORAGE_KEYS.appsTokenSession, token);
-      } catch {}
-    } else {
-      try {
-        localStorage.removeItem(STORAGE_KEYS.appsUrl);
-        sessionStorage.removeItem(STORAGE_KEYS.appsUrlSession);
-        sessionStorage.removeItem(STORAGE_KEYS.appsTokenSession);
-      } catch {}
-    }
-    await connectWithProvider(new AppsScriptProvider(url, token), $("btn-connect-apps"));
-  });
-
-  $("panel-mode-oauth").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const clientId = $("input-oauth-client").value.trim();
-    const folderId = $("input-oauth-folder").value.trim();
-    if (!clientId || !folderId) return;
-    if ($("chk-remember-oauth").checked) {
-      try {
-        localStorage.setItem(STORAGE_KEYS.oauthClient, clientId);
-        localStorage.setItem(STORAGE_KEYS.oauthFolder, folderId);
-      } catch {}
-    }
-    await connectWithProvider(new GoogleOAuthDriveProvider(clientId, folderId), $("btn-connect-oauth"));
-  });
-
-  $("btn-connect-folder").addEventListener("click", async () => {
-    await connectWithProvider(new LocalFolderProvider(), $("btn-connect-folder"));
-  });
-
-  $("btn-connect-local-api").addEventListener("click", async () => {
-    await connectWithProvider(new LocalApiProvider(), $("btn-connect-local-api"));
+  $("gate-tentar").addEventListener("click", () => {
+    if (provedorDaAbertura) abrirCom(provedorDaAbertura);
   });
 
   $("btn-rebuild-local").addEventListener("click", async () => {
@@ -1435,12 +1486,11 @@ function wireEvents() {
     state.provider = null;
     state.database = null;
     state.index = null;
-    try {
-      sessionStorage.removeItem(STORAGE_KEYS.appsUrlSession);
-      sessionStorage.removeItem(STORAGE_KEYS.appsTokenSession);
-    } catch {}
+    provedorDaAbertura = null;
+    esquecerChave();
     setConnectedUI(false);
     closeDocumentModal();
+    mostrarErroAbertura(ERRO_SESSAO_ENCERRADA);
   });
 
   // Busca e filtros
@@ -1718,6 +1768,13 @@ function wireEvents() {
       const ids = ne?.nes_mesma_requisicao?.length ? ne.nes_mesma_requisicao : [procGrp.dataset.procGroup];
       closeDocumentModal();
       openProcessModal(ids, procGrp);
+      return;
+    }
+    const diexBtn = e.target.closest("[data-diex-ne]");
+    if (diexBtn) {
+      const id = diexBtn.dataset.diexNe;
+      closeDocumentModal();
+      openDiexModal([id], { triggerEl: diexBtn, fromProcessModal: false });
     }
   });
   $("modal-details-pane").addEventListener("change", async (e) => {
@@ -1770,6 +1827,10 @@ function wireEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("diex-modal").classList.contains("hidden")) {
+      closeDiexModal();
+      return;
+    }
     if (e.key === "Escape" && !$("process-modal").classList.contains("hidden")) {
       closeProcessModal();
       return;
@@ -1782,7 +1843,8 @@ function wireEvents() {
       (e.key === "/" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) &&
       !$("workspace-section").classList.contains("hidden") &&
       $("doc-modal").classList.contains("hidden") &&
-      $("process-modal").classList.contains("hidden")
+      $("process-modal").classList.contains("hidden") &&
+      $("diex-modal").classList.contains("hidden")
     ) {
       const tag = document.activeElement?.tagName;
       if (e.key === "/" && (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT")) return;
@@ -1792,6 +1854,7 @@ function wireEvents() {
   });
 
   wireProcessModalEvents();
+  wireDiexModalEvents();
 }
 
 // ==========================================================================
@@ -2506,6 +2569,12 @@ async function handleCertidoesUpload(files, cnpj, razaoSocial, targetNeIds = [])
 
 function registrarRequisicaoEmMemoria(res, targetNeIds = []) {
   if (!res?.caminho_relativo || !state.index) return;
+  const rel = String(res.caminho_relativo || "");
+  const rotulo = rel.includes("/REFORCOS/")
+    ? "DIEx Reforço"
+    : rel.includes("/ANULACOES/")
+    ? "DIEx Anulação"
+    : "Requisição / DIEx Inicial";
   for (const id of targetNeIds) {
     const ne = state.index.neMap.get(id);
     if (!ne) continue;
@@ -2513,7 +2582,7 @@ function registrarRequisicaoEmMemoria(res, targetNeIds = []) {
     if (!ne.documentos.some((d) => d.caminho_relativo === res.caminho_relativo)) {
       ne.documentos.push({
         tipo: "requisicao",
-        rotulo: "Requisição / DIEx Inicial",
+        rotulo,
         caminho_relativo: res.caminho_relativo,
         nome_arquivo: res.nome_arquivo,
         tamanho_bytes: res.tamanho_bytes || 0,
@@ -2851,6 +2920,27 @@ function wireProcessModalEvents() {
     }
   });
 
+  $("btn-open-diex-modal")?.addEventListener("click", () => {
+    openDiexModal(state.proc.neIds, { triggerEl: $("btn-open-diex-modal"), fromProcessModal: true });
+  });
+
+  $("btn-gen-diex-shortcut")?.addEventListener("click", () => {
+    openDiexModal(state.proc.neIds, { triggerEl: $("btn-gen-diex-shortcut"), fromProcessModal: true });
+  });
+
+  $("btn-open-site-req")?.addEventListener("click", () => {
+    try {
+      const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+      const prefs = loadDiexPrefs();
+      const dados = inferirDadosDiexDasNes(nes, state.index?.ncByChave, prefs);
+      if (state.proc.dataRequisicaoIso) dados.cabecalho.dataIso = state.proc.dataRequisicaoIso;
+      const url = montarUrlSiteRequisicoes(prefs.siteUrl || state.diex.siteUrl, dados);
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      showToast(err?.message || String(err), 5000);
+    }
+  });
+
   $("btn-gen-abertura").addEventListener("click", async () => {
     syncProcInputsToState();
     if (!state.proc.dataRequisicaoIso) {
@@ -3140,73 +3230,718 @@ function wireProcessModalEvents() {
   });
 }
 
+// ==========================================================================
+// GERADOR DE DIEx (REQUISIÇÃO INICIAL, REFORÇO E ANULAÇÃO) + PONTE CLOUD RUN
+// ==========================================================================
+function loadDiexPrefs() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.diexPrefs);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDiexPrefs() {
+  if (!state.diex.data) return;
+  const d = state.diex.data;
+  try {
+    localStorage.setItem(
+      STORAGE_KEYS.diexPrefs,
+      JSON.stringify({
+        requisitante: d.cabecalho?.requisitante,
+        autoridades: d.autoridades,
+        modoAssinatura: d.cabecalho?.modoAssinatura,
+        pca: d.pca,
+        siteUrl: state.diex.siteUrl,
+      })
+    );
+  } catch {}
+}
+
+function saveDiexDraftSession() {
+  if (!state.diex.data) return;
+  try {
+    sessionStorage.setItem(STORAGE_KEYS.diexDraftSession, JSON.stringify(state.diex.data));
+  } catch {}
+}
+
+function revokeDiexOutputUrl() {
+  if (state.diex.outputUrl) {
+    URL.revokeObjectURL(state.diex.outputUrl);
+    state.diex.outputUrl = "";
+  }
+}
+
+function populateDiexCatalogSelects() {
+  const fill = (id, arr, labelFn = (x) => x.rotulo || x.texto || x) => {
+    const el = $(id);
+    if (!el || el.options.length) return;
+    el.innerHTML = arr.map((item) => {
+      const val = typeof item === "string" ? item : item.id ?? item.funcao ?? "";
+      return `<option value="${escapeHtml(val)}">${escapeHtml(labelFn(item))}</option>`;
+    }).join("");
+  };
+
+  const elPreset = $("diex-req-preset");
+  if (elPreset && !elPreset.options.length) {
+    elPreset.innerHTML =
+      `<option value="">— Selecionar seção padrão —</option>` +
+      REQUISITANTES.map((r, i) => `<option value="${i}">${escapeHtml(r.funcao)} (${escapeHtml(r.origem)})</option>`).join("");
+  }
+
+  fill("diex-req-posto", ["", ...POSTOS], (x) => (x ? x : "— Sem posto —"));
+  fill("diex-modalidade", MODALIDADES);
+  fill("diex-tipo-un", TIPOS_UNIDADE);
+  fill("diex-fund-disp", FUNDAMENTOS_DISPENSA);
+  fill("diex-fund-inex", FUNDAMENTOS_INEXIGIBILIDADE);
+  fill("diex-tipo-emp", TIPOS_EMPENHO);
+  fill("diex-fin-id", FINALIDADES, (x) => (x.objeto ? `[${x.objeto === "SERVICO" ? "Serv." : "Mat."}] ${x.texto}` : x.texto));
+  fill("diex-ref-motivo", MOTIVOS_REFORCO, (x) => x.texto);
+  fill("diex-anu-motivo", MOTIVOS_ANULACAO, (x) => x.texto);
+}
+
+function setDiexTipoTab(tipo) {
+  if (!state.diex.data) return;
+  state.diex.data.tipo = tipo;
+  ["REQUISICAO", "REFORCO", "ANULACAO"].forEach((t) => {
+    const btn = document.querySelector(`[data-diex-tipo="${t}"]`);
+    if (btn) {
+      btn.classList.toggle("is-stage-active", t === tipo);
+      btn.setAttribute("aria-selected", t === tipo ? "true" : "false");
+    }
+  });
+  $("diex-panel-req").classList.toggle("hidden", tipo !== "REQUISICAO");
+  $("diex-panel-ref").classList.toggle("hidden", tipo !== "REFORCO");
+  $("diex-panel-anu").classList.toggle("hidden", tipo !== "ANULACAO");
+  $("diex-credito-section").classList.toggle("hidden", tipo === "ANULACAO");
+  $("diex-itens-section").classList.toggle("hidden", tipo === "ANULACAO");
+  renderDiexItemsEditor();
+  renderDiexAnulacaoEditor();
+  updateDiexValidationAndBadge();
+  saveDiexDraftSession();
+}
+
+function renderDiexItemsEditor() {
+  const d = state.diex.data;
+  const host = $("diex-itens-editor");
+  if (!d || !host || d.tipo === "ANULACAO") return;
+
+  const unitOpts = (cur) =>
+    UNIDADES_MEDIDA.map((u) => `<option value="${escapeHtml(u)}" ${u === cur ? "selected" : ""}>${escapeHtml(u)}</option>`).join("");
+
+  const renderItemRow = (fIdx, iIdx, it) => `
+    <div class="diex-item-row" data-diex-f="${fIdx}" data-diex-i="${iIdx}">
+      <div class="field">
+        <label>Descrição do Item / Serviço</label>
+        <input type="text" data-item-field="descricao" value="${escapeHtml(it.descricao || "")}">
+      </div>
+      <div class="diex-item-grid">
+        <div class="field">
+          <label>Item</label>
+          <input type="text" class="mono" data-item-field="item" value="${escapeHtml(it.item || "")}">
+        </div>
+        <div class="field">
+          <label>SI</label>
+          <input type="text" class="mono" data-item-field="si" value="${escapeHtml(it.si || "")}">
+        </div>
+        <div class="field">
+          <label>UND</label>
+          <select data-item-field="und">${unitOpts(it.und || "Und")}</select>
+        </div>
+        <div class="field">
+          <label>Qtde</label>
+          <input type="text" class="mono" data-item-field="qtde" value="${escapeHtml(String(it.qtde ?? 1).replace(".", ","))}">
+        </div>
+        <div class="field">
+          <label>Valor Unit (R$)</label>
+          <input type="text" class="mono" data-item-field="valorUnit" value="${escapeHtml((Number(it.valorUnitC || 0) / 100).toFixed(2).replace(".", ","))}">
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;justify-content:flex-end;">
+          <span class="mono" style="font-size:var(--fs-xs);font-weight:700;">${escapeHtml(formatBRL(it.totalC || 0))}</span>
+          <button type="button" class="btn btn-sm" data-del-item="${fIdx}:${iIdx}" title="Remover item">×</button>
+        </div>
+      </div>
+    </div>`;
+
+  if (d.tipo === "REQUISICAO") {
+    host.innerHTML = (d.fornecedores || []).map((f, fIdx) => `
+      <div class="diex-forn-card">
+        <div class="section-head-inline">
+          <strong>${escapeHtml(f.nome || "FORNECEDOR")} (${escapeHtml(f.doc || "—")})</strong>
+          <span class="mono" style="font-size:var(--fs-xs);font-weight:700;">Subtotal: ${escapeHtml(formatBRL(f.totalC || 0))}</span>
+        </div>
+        ${(f.itens || []).map((it, iIdx) => renderItemRow(fIdx, iIdx, it)).join("")}
+      </div>
+    `).join("") || `<span class="hint">Nenhum fornecedor carregado.</span>`;
+  } else {
+    const ne = d.neReforco || {};
+    host.innerHTML = `
+      <div class="diex-forn-card">
+        <div class="section-head-inline">
+          <strong>${escapeHtml(ne.nomeFavorecido || "FORNECEDOR")} (${escapeHtml(ne.docFavorecido || "—")})</strong>
+          <span class="mono" style="font-size:var(--fs-xs);">NE atual: ${escapeHtml(formatBRL(ne.valorAtualC || 0))}</span>
+        </div>
+        ${(d.itensReforco || []).map((it, iIdx) => renderItemRow(0, iIdx, it)).join("")}
+      </div>`;
+  }
+}
+
+function renderDiexAnulacaoEditor() {
+  const d = state.diex.data;
+  const host = $("diex-anu-list");
+  if (!d || !host || d.tipo !== "ANULACAO") return;
+
+  host.innerHTML = (d.empenhosAnulacao || []).map((e, idx) => `
+    <div class="diex-anu-card" data-anu-idx="${idx}">
+      <div class="section-head-inline">
+        <strong>${escapeHtml(e.chave)} · ${escapeHtml(e.favorecidoNome)}</strong>
+        <span class="mono" style="font-size:var(--fs-xs);">Saldo atual: ${escapeHtml(formatBRL(e.valorAtualC || 0))}</span>
+      </div>
+      <div class="kv-grid">
+        <div class="field">
+          <label>Tipo de Anulação</label>
+          <select data-anu-field="tipo">
+            <option value="TOTAL" ${e.tipo === "TOTAL" ? "selected" : ""}>Anulação Total</option>
+            <option value="PARCIAL" ${e.tipo === "PARCIAL" ? "selected" : ""}>Anulação Parcial</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Já Liquidado no SIAFI (R$)</label>
+          <input type="text" class="mono" data-anu-field="liquidado" value="${escapeHtml((Number(e.liquidadoC || 0) / 100).toFixed(2).replace(".", ","))}">
+        </div>
+        <div class="field">
+          <label>Valor a Anular (R$)</label>
+          <input type="text" class="mono" data-anu-field="valorAnular" ${e.tipo === "TOTAL" ? "disabled" : ""} value="${escapeHtml((Number(e.valorAnularC || 0) / 100).toFixed(2).replace(".", ","))}">
+        </div>
+        <div class="field">
+          <label>Itens a anular (opcional)</label>
+          <input type="text" data-anu-field="itensAnuladosTxt" placeholder="Ex: Item 1: R$ 500,00" value="${escapeHtml(e.itensAnuladosTxt || "")}">
+        </div>
+      </div>
+    </div>
+  `).join("");
+}
+
+function syncDiexInputsToState() {
+  const d = state.diex.data;
+  if (!d) return;
+
+  d.cabecalho.diex = $("diex-num").value.trim();
+  d.cabecalho.nup = $("diex-nup").value.trim();
+  d.cabecalho.dataIso = $("diex-data").value;
+  d.cabecalho.modoAssinatura = $("diex-modo-ass").value;
+  d.cabecalho.requisitante.posto = $("diex-req-posto").value;
+  d.cabecalho.requisitante.nome = $("diex-req-nome").value.trim();
+  d.cabecalho.requisitante.funcao = $("diex-req-funcao").value.trim();
+  d.cabecalho.requisitante.respondendo = Boolean($("diex-req-resp").checked);
+
+  d.autoridades.fiscal.posto = $("diex-fisc-posto").value.trim() || AUTORIDADES_PADRAO.fiscal.posto;
+  d.autoridades.fiscal.nome = $("diex-fisc-nome").value.trim() || AUTORIDADES_PADRAO.fiscal.nome;
+  d.autoridades.od.posto = $("diex-od-posto").value.trim() || AUTORIDADES_PADRAO.od.posto;
+  d.autoridades.od.nome = $("diex-od-nome").value.trim() || AUTORIDADES_PADRAO.od.nome;
+  state.diex.siteUrl = $("diex-site-url").value.trim() || APP_PUBLIC_CONFIG.defaultRequisicoesSiteUrl;
+
+  d.objeto = $("diex-objeto").value;
+  d.modalidade = $("diex-modalidade").value;
+  d.licitacao.tipoUnidade = $("diex-tipo-un").value;
+  d.licitacao.numero = $("diex-lic-num").value.trim();
+  d.licitacao.ugg = $("diex-lic-ugg").value.trim();
+  d.licitacao.nomeOm = $("diex-lic-om").value.trim();
+  d.licitacao.fundamentoDispensa = $("diex-fund-disp").value;
+  d.licitacao.fundamentoInexigibilidade = $("diex-fund-inex").value;
+  d.tipoEmpenho = $("diex-tipo-emp").value;
+  d.finalidade.id = $("diex-fin-id").value;
+  d.finalidade.outra = $("diex-fin-outra").value.trim();
+  d.contrato.possui = Boolean($("diex-ctr-possui").checked);
+  d.contrato.numero = $("diex-ctr-num").value.trim();
+  d.pca.consta = Boolean($("diex-pca-consta").checked);
+  d.pca.classe = $("diex-pca-classe").value.trim();
+  d.pca.contratacao = $("diex-pca-nr").value.trim();
+  d.pca.justificativa = $("diex-pca-just").value.trim();
+
+  d.neReforco.ug = $("diex-ref-ug").value.trim();
+  d.neReforco.chave = $("diex-ref-ne").value.trim().toUpperCase();
+  d.motivoReforco.id = $("diex-ref-motivo").value;
+  d.motivoReforco.detalhe = $("diex-ref-detalhe").value.trim();
+
+  d.motivoAnulacao.id = $("diex-anu-motivo").value;
+  d.motivoAnulacao.detalhe = $("diex-anu-detalhe").value.trim();
+  d.consultouSiafi = Boolean($("diex-anu-siafi").checked);
+  d.reempenho = Boolean($("diex-anu-reemp").checked);
+
+  d.fonte.nc = $("diex-nc").value.trim().toUpperCase();
+  d.fonte.emitente = $("diex-nc-emit").value.trim();
+  d.fonte.ug = $("diex-nc-ug").value.trim();
+  d.fonte.nd = $("diex-nc-nd").value.trim();
+  d.fonte.pi = $("diex-nc-pi").value.trim().toUpperCase();
+  d.fonte.ptres = $("diex-nc-ptres").value.trim();
+  d.fonte.ugr = $("diex-nc-ugr").value.trim();
+  d.anexarNc = Boolean($("diex-anexar-nc").checked);
+
+  $("diex-fund-disp-wrap").classList.toggle("hidden", d.modalidade !== "DISPENSA");
+  $("diex-fund-inex-wrap").classList.toggle("hidden", d.modalidade !== "INEXIGIBILIDADE");
+  $("diex-fin-outra-wrap").classList.toggle("hidden", d.finalidade.id !== "OUTRA");
+  $("diex-ctr-num").classList.toggle("hidden", !d.contrato.possui);
+  $("diex-pca-sim-wrap").classList.toggle("hidden", !d.pca.consta);
+  $("diex-pca-nao-wrap").classList.toggle("hidden", d.pca.consta);
+
+  updateDiexValidationAndBadge();
+  saveDiexPrefs();
+  saveDiexDraftSession();
+}
+
+function updateDiexValidationAndBadge() {
+  const d = state.diex.data;
+  if (!d) return;
+  const val = validarDadosDiex(d);
+  $("diex-total-badge").textContent = formatBRL(val.totalC);
+
+  const box = $("diex-alerts-box");
+  if (!val.erros.length && !val.avisos.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+  } else {
+    box.classList.remove("hidden");
+    box.classList.toggle("has-error", val.erros.length > 0);
+    box.innerHTML = [
+      ...val.erros.map((e) => `<div><strong>Falta:</strong> ${escapeHtml(e)}</div>`),
+      ...val.avisos.map((a) => `<div><strong>Aviso:</strong> ${escapeHtml(a)}</div>`),
+    ].join("");
+  }
+}
+
+function renderDiexForm() {
+  const d = state.diex.data;
+  if (!d) return;
+  populateDiexCatalogSelects();
+
+  $("diex-modal-title").textContent = d.neChaves?.length ? `DIEx · ${d.neChaves.join(", ")}` : "Gerador de DIEx Oficial";
+  $("diex-origin-banner").innerHTML = d.semItensTg
+    ? `<span><strong>Origem TG (pendente de assinatura):</strong> crédito enriquecido pela NC vinculada; confira descrição, unidade e itens antes de gerar o DIEx.</span>`
+    : `<span><strong>Origem NE Emitida + NC:</strong> campos preenchidos automaticamente com base na Nota de Empenho e na Nota de Crédito vinculada.</span>`;
+
+  $("diex-num").value = d.cabecalho.diex || "";
+  $("diex-nup").value = d.cabecalho.nup || "";
+  $("diex-data").value = d.cabecalho.dataIso || "";
+  $("diex-modo-ass").value = d.cabecalho.modoAssinatura || "DIGITAL";
+  $("diex-req-posto").value = d.cabecalho.requisitante.posto || "";
+  $("diex-req-nome").value = d.cabecalho.requisitante.nome || "";
+  $("diex-req-funcao").value = d.cabecalho.requisitante.funcao || "";
+  $("diex-req-resp").checked = Boolean(d.cabecalho.requisitante.respondendo);
+
+  $("diex-fisc-posto").value = d.autoridades.fiscal.posto;
+  $("diex-fisc-nome").value = d.autoridades.fiscal.nome;
+  $("diex-od-posto").value = d.autoridades.od.posto;
+  $("diex-od-nome").value = d.autoridades.od.nome;
+  $("diex-site-url").value = state.diex.siteUrl;
+
+  $("diex-objeto").value = d.objeto || "MATERIAL";
+  $("diex-modalidade").value = d.modalidade || "PREGAO";
+  $("diex-tipo-un").value = d.licitacao.tipoUnidade || "PARTICIPANTE";
+  $("diex-lic-num").value = d.licitacao.numero || "";
+  $("diex-lic-ugg").value = d.licitacao.ugg || "";
+  $("diex-lic-om").value = d.licitacao.nomeOm || "";
+  $("diex-fund-disp").value = d.licitacao.fundamentoDispensa || "ART75_II";
+  $("diex-fund-inex").value = d.licitacao.fundamentoInexigibilidade || "ART74_I";
+  $("diex-tipo-emp").value = d.tipoEmpenho || "ORDINARIO";
+  $("diex-fin-id").value = d.finalidade.id || FINALIDADES[0].id;
+  $("diex-fin-outra").value = d.finalidade.outra || "";
+  $("diex-ctr-possui").checked = Boolean(d.contrato.possui);
+  $("diex-ctr-num").value = d.contrato.numero || "";
+  $("diex-pca-consta").checked = Boolean(d.pca.consta);
+  $("diex-pca-classe").value = d.pca.classe || "";
+  $("diex-pca-nr").value = d.pca.contratacao || "";
+  $("diex-pca-just").value = d.pca.justificativa || "";
+
+  $("diex-ref-ug").value = d.neReforco.ug || "";
+  $("diex-ref-ne").value = d.neReforco.chave || "";
+  $("diex-ref-motivo").value = d.motivoReforco.id || MOTIVOS_REFORCO[0].id;
+  $("diex-ref-detalhe").value = d.motivoReforco.detalhe || "";
+
+  $("diex-anu-motivo").value = d.motivoAnulacao.id || MOTIVOS_ANULACAO[0].id;
+  $("diex-anu-detalhe").value = d.motivoAnulacao.detalhe || "";
+  $("diex-anu-siafi").checked = Boolean(d.consultouSiafi);
+  $("diex-anu-reemp").checked = Boolean(d.reempenho);
+
+  $("diex-nc").value = d.fonte.nc || "";
+  $("diex-nc-emit").value = d.fonte.emitente || "";
+  $("diex-nc-ug").value = d.fonte.ug || "";
+  $("diex-nc-nd").value = d.fonte.nd || "";
+  $("diex-nc-pi").value = d.fonte.pi || "";
+  $("diex-nc-ptres").value = d.fonte.ptres || "";
+  $("diex-nc-ugr").value = d.fonte.ugr || "";
+  $("diex-anexar-nc").checked = Boolean(d.anexarNc);
+
+  $("diex-fund-disp-wrap").classList.toggle("hidden", d.modalidade !== "DISPENSA");
+  $("diex-fund-inex-wrap").classList.toggle("hidden", d.modalidade !== "INEXIGIBILIDADE");
+  $("diex-fin-outra-wrap").classList.toggle("hidden", d.finalidade.id !== "OUTRA");
+  $("diex-ctr-num").classList.toggle("hidden", !d.contrato.possui);
+  $("diex-pca-sim-wrap").classList.toggle("hidden", !d.pca.consta);
+  $("diex-pca-nao-wrap").classList.toggle("hidden", d.pca.consta);
+
+  setDiexTipoTab(d.tipo || "REQUISICAO");
+}
+
+function nomeArquivoDiexGerado() {
+  const d = state.diex.data;
+  const pref = { REQUISICAO: "Requisicao_Inicial", REFORCO: "Reforco", ANULACAO: "Anulacao" }[d?.tipo || "REQUISICAO"];
+  const ug = d?.fonte?.ug || "160329";
+  const ne = (d?.neChaves?.[0] || "DIEx").replace(/[^A-Za-z0-9_-]+/g, "_");
+  return `${pref}_${ug}_${ne}.pdf`;
+}
+
+function openDiexModal(neIds, { triggerEl = null, fromProcessModal = false } = {}) {
+  const nes = (neIds || []).map((id) => state.index?.neMap.get(id)).filter(Boolean);
+  if (!nes.length) {
+    showToast("Selecione ao menos uma Nota de Empenho pública.");
+    return;
+  }
+  try {
+    const prefs = loadDiexPrefs();
+    if (prefs.siteUrl) state.diex.siteUrl = prefs.siteUrl;
+    let dados = inferirDadosDiexDasNes(nes, state.index?.ncByChave, prefs);
+
+    // Restaurar rascunho da sessao se for para a mesma combinacao de NEs
+    try {
+      const dr = sessionStorage.getItem(STORAGE_KEYS.diexDraftSession);
+      if (dr) {
+        const parsed = JSON.parse(dr);
+        if (Array.isArray(parsed.neIds) && parsed.neIds.join("|") === dados.neIds.join("|")) {
+          dados = { ...dados, ...parsed };
+        }
+      }
+    } catch {}
+
+    state.diex.data = dados;
+    state.diex.openedFromProcessModal = Boolean(fromProcessModal);
+    state.diex.triggerEl = triggerEl || null;
+    revokeDiexOutputUrl();
+    state.diex.outputBytes = null;
+    $("btn-diex-incluir-proc").disabled = true;
+    $("btn-diex-baixar").disabled = true;
+    $("btn-diex-salvar-acervo").classList.toggle("hidden", !state.provider?.supportsUploadRequisicao);
+    $("btn-diex-salvar-acervo").disabled = true;
+    $("diex-pdf-stage").innerHTML = `
+      <div class="pdf-placeholder">
+        <strong>Pronto para gerar o DIEx Oficial</strong>
+        <span>Confira os campos pré-preenchidos à esquerda e clique em <strong>Gerar PDF / Prévia</strong>, ou abra pré-preenchido no Site de Requisições.</span>
+      </div>`;
+
+    renderDiexForm();
+    $("diex-modal").classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+  } catch (err) {
+    showToast(err?.message || String(err), 5000);
+  }
+}
+
+function closeDiexModal() {
+  saveDiexDraftSession();
+  $("diex-modal").classList.add("hidden");
+  if ($("process-modal").classList.contains("hidden") && $("doc-modal").classList.contains("hidden")) {
+    document.body.style.overflow = "";
+  }
+  revokeDiexOutputUrl();
+  $("diex-pdf-stage").innerHTML = "";
+  if (state.diex.triggerEl && typeof state.diex.triggerEl.focus === "function") {
+    state.diex.triggerEl.focus();
+  }
+  state.diex.triggerEl = null;
+}
+
+function wireDiexModalEvents() {
+  $("btn-diex-close").addEventListener("click", closeDiexModal);
+  $("diex-modal").addEventListener("click", (e) => {
+    if (e.target === $("diex-modal")) closeDiexModal();
+  });
+
+  document.querySelectorAll("[data-diex-tipo]").forEach((btn) => {
+    btn.addEventListener("click", () => setDiexTipoTab(btn.dataset.diexTipo));
+  });
+
+  $("diex-req-preset").addEventListener("change", (e) => {
+    const idx = e.target.value;
+    if (idx === "" || !state.diex.data) return;
+    const preset = REQUISITANTES[Number(idx)];
+    if (preset) {
+      $("diex-req-funcao").value = preset.funcao;
+      if (!$("diex-num").value.trim() || /^\d+$/.test($("diex-num").value.trim())) {
+        const num = ($("diex-num").value.match(/^\d+/) || ["1"])[0];
+        $("diex-num").value = `${num}-${preset.origem}`;
+      }
+      syncDiexInputsToState();
+    }
+  });
+
+  [
+    "diex-num", "diex-nup", "diex-data", "diex-modo-ass", "diex-req-posto", "diex-req-nome", "diex-req-funcao", "diex-req-resp",
+    "diex-objeto", "diex-modalidade", "diex-tipo-un", "diex-lic-num", "diex-lic-ugg", "diex-lic-om",
+    "diex-fund-disp", "diex-fund-inex", "diex-tipo-emp", "diex-fin-id", "diex-fin-outra",
+    "diex-ctr-possui", "diex-ctr-num", "diex-pca-consta", "diex-pca-classe", "diex-pca-nr", "diex-pca-just",
+    "diex-ref-ug", "diex-ref-ne", "diex-ref-motivo", "diex-ref-detalhe",
+    "diex-anu-motivo", "diex-anu-detalhe", "diex-anu-siafi", "diex-anu-reemp",
+    "diex-nc", "diex-nc-emit", "diex-nc-ug", "diex-nc-nd", "diex-nc-pi", "diex-nc-ptres", "diex-nc-ugr", "diex-anexar-nc",
+    "diex-fisc-posto", "diex-fisc-nome", "diex-od-posto", "diex-od-nome", "diex-site-url",
+  ].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("input", syncDiexInputsToState);
+    el.addEventListener("change", syncDiexInputsToState);
+  });
+
+  $("diex-itens-editor").addEventListener("input", (e) => {
+    const row = e.target.closest(".diex-item-row");
+    const fld = e.target.dataset?.itemField;
+    const d = state.diex.data;
+    if (!row || !fld || !d) return;
+    const fIdx = Number(row.dataset.diexF);
+    const iIdx = Number(row.dataset.diexI);
+    const lista = d.tipo === "REQUISICAO" ? d.fornecedores[fIdx]?.itens : d.itensReforco;
+    const it = lista?.[iIdx];
+    if (!it) return;
+    if (fld === "qtde") it.qtde = parseQuantidadeNum(e.target.value);
+    else if (fld === "valorUnit") it.valorUnitC = parseValorReaisParaCentavos(e.target.value);
+    else it[fld] = e.target.value;
+
+    recalcularTotaisDiex(d);
+    const spanTot = row.querySelector(".diex-item-grid span.mono");
+    if (spanTot) spanTot.textContent = formatBRL(it.totalC || 0);
+    if (d.tipo === "REQUISICAO" && d.fornecedores[fIdx]) {
+      const subSpan = row.closest(".diex-forn-card")?.querySelector(".section-head-inline span.mono");
+      if (subSpan) subSpan.textContent = `Subtotal: ${formatBRL(d.fornecedores[fIdx].totalC || 0)}`;
+    }
+    updateDiexValidationAndBadge();
+    saveDiexDraftSession();
+  });
+
+  $("diex-itens-editor").addEventListener("change", (e) => {
+    if (e.target.dataset?.itemField === "und") {
+      const row = e.target.closest(".diex-item-row");
+      const d = state.diex.data;
+      if (!row || !d) return;
+      const lista = d.tipo === "REQUISICAO" ? d.fornecedores[Number(row.dataset.diexF)]?.itens : d.itensReforco;
+      const it = lista?.[Number(row.dataset.diexI)];
+      if (it) {
+        it.und = e.target.value;
+        saveDiexDraftSession();
+      }
+    }
+  });
+
+  $("diex-itens-editor").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del-item]");
+    if (!del || !state.diex.data) return;
+    const [fIdx, iIdx] = del.dataset.delItem.split(":").map(Number);
+    const lista = state.diex.data.tipo === "REQUISICAO" ? state.diex.data.fornecedores[fIdx]?.itens : state.diex.data.itensReforco;
+    if (lista && lista.length > 1) {
+      lista.splice(iIdx, 1);
+      renderDiexItemsEditor();
+      updateDiexValidationAndBadge();
+      saveDiexDraftSession();
+    } else {
+      showToast("O DIEx precisa manter ao menos 1 linha de item.");
+    }
+  });
+
+  $("btn-diex-add-item").addEventListener("click", () => {
+    const d = state.diex.data;
+    if (!d) return;
+    const novo = {
+      item: "",
+      si: "",
+      descricao: "",
+      und: d.objeto === "SERVICO" ? "SV" : "Und",
+      qtde: 1,
+      valorUnitC: 0,
+      totalC: 0,
+    };
+    if (d.tipo === "REQUISICAO") {
+      if (!d.fornecedores.length) d.fornecedores.push({ doc: "", nome: "FORNECEDOR", itens: [], totalC: 0 });
+      novo.item = String(d.fornecedores[0].itens.length + 1);
+      d.fornecedores[0].itens.push(novo);
+    } else if (d.tipo === "REFORCO") {
+      novo.item = String(d.itensReforco.length + 1);
+      d.itensReforco.push(novo);
+    }
+    renderDiexItemsEditor();
+    updateDiexValidationAndBadge();
+    saveDiexDraftSession();
+  });
+
+  $("diex-anu-list").addEventListener("input", (e) => {
+    const card = e.target.closest(".diex-anu-card");
+    const fld = e.target.dataset?.anuField;
+    const d = state.diex.data;
+    if (!card || !fld || !d) return;
+    const reg = d.empenhosAnulacao[Number(card.dataset.anuIdx)];
+    if (!reg) return;
+    if (fld === "liquidado") reg.liquidadoC = parseValorReaisParaCentavos(e.target.value);
+    else if (fld === "valorAnular") reg.valorAnularC = parseValorReaisParaCentavos(e.target.value);
+    else reg[fld] = e.target.value;
+    updateDiexValidationAndBadge();
+    saveDiexDraftSession();
+  });
+
+  $("diex-anu-list").addEventListener("change", (e) => {
+    if (e.target.dataset?.anuField !== "tipo") return;
+    const card = e.target.closest(".diex-anu-card");
+    const reg = state.diex.data?.empenhosAnulacao?.[Number(card?.dataset?.anuIdx)];
+    if (!reg) return;
+    reg.tipo = e.target.value;
+    renderDiexAnulacaoEditor();
+    updateDiexValidationAndBadge();
+    saveDiexDraftSession();
+  });
+
+  $("btn-diex-gerar").addEventListener("click", async () => {
+    syncDiexInputsToState();
+    const d = state.diex.data;
+    const val = validarDadosDiex(d);
+    if (!val.ok) {
+      showToast(val.erros[0], 5500);
+      return;
+    }
+    try {
+      const brasao = await ensureBrasaoBytes();
+      const bytes = await gerarDiexPdf(d, brasao, {
+        aplicarCarimbo: state.proc.carimboAtivo,
+        numerarCarimbo: false,
+      });
+      revokeDiexOutputUrl();
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      state.diex.outputBytes = bytes;
+      state.diex.outputFilename = nomeArquivoDiexGerado();
+      state.diex.outputUrl = url;
+
+      $("btn-diex-incluir-proc").disabled = false;
+      $("btn-diex-baixar").disabled = false;
+      const canSave = Boolean(state.provider?.supportsUploadRequisicao);
+      $("btn-diex-salvar-acervo").classList.toggle("hidden", !canSave);
+      $("btn-diex-salvar-acervo").disabled = !canSave;
+
+      const stage = $("diex-pdf-stage");
+      const iframe = document.createElement("iframe");
+      iframe.className = "pdf-iframe";
+      iframe.title = state.diex.outputFilename;
+      iframe.src = url;
+      stage.innerHTML = "";
+      stage.appendChild(iframe);
+      showToast("DIEx gerado com sucesso!");
+    } catch (err) {
+      showToast(`Erro ao gerar DIEx: ${err?.message || err}`, 6000);
+    }
+  });
+
+  $("btn-diex-baixar").addEventListener("click", () => {
+    if (!state.diex.outputBytes) return;
+    triggerBlobDownload(new Blob([state.diex.outputBytes], { type: "application/pdf" }), state.diex.outputFilename || "DIEx_BCMS.pdf");
+  });
+
+  $("btn-diex-salvar-acervo").addEventListener("click", async () => {
+    if (!state.diex.outputBytes || !state.provider?.supportsUploadRequisicao) return;
+    const btn = $("btn-diex-salvar-acervo");
+    btn.disabled = true;
+    btn.textContent = "Salvando...";
+    try {
+      const d = state.diex.data;
+      const res = await state.provider.uploadRequisicao({
+        ug: d.fonte?.ug || "160329",
+        neChaves: d.neChaves || [],
+        tipoDiex: d.tipo,
+        fileName: state.diex.outputFilename || nomeArquivoDiexGerado(),
+        bytes: state.diex.outputBytes,
+      });
+      registrarRequisicaoEmMemoria(res, d.neIds || []);
+      recomputeAndRender();
+      showToast(`DIEx salvo no Acervo: ${res.caminho_relativo}`, 5500);
+    } catch (err) {
+      showToast(`Erro ao salvar DIEx: ${err?.message || err}`, 5500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Salvar no Acervo";
+    }
+  });
+
+  $("btn-diex-incluir-proc").addEventListener("click", async () => {
+    if (!state.diex.outputBytes || !state.diex.data) return;
+    const d = state.diex.data;
+    const bytesCopy = new Uint8Array(state.diex.outputBytes);
+    const fname = state.diex.outputFilename || nomeArquivoDiexGerado();
+    const isInicial = d.tipo === "REQUISICAO";
+    const rotulo = isInicial ? "Requisição" : d.tipo === "REFORCO" ? "Termo de Reforço" : "Termo de Anulação";
+
+    if (!state.diex.openedFromProcessModal || $("process-modal").classList.contains("hidden")) {
+      await openProcessModal(d.neIds || []);
+    }
+    state.proc.pecas.push({
+      uid: `local_diex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      key: isInicial ? "requisicao" : "extra",
+      rotulo,
+      origem: "local",
+      bytes: bytesCopy,
+      nomeArquivo: fname,
+      include: true,
+      sub: `${fname} (DIEx gerado agora)`,
+    });
+    if (isInicial) state.proc.reqModo = "com_req";
+    rebuildProcessPiecesPreservingLocal();
+    renderProcessPieces();
+    renderProcessRequisitionUI();
+    renderProcessAlerts();
+    saveProcessDraftSession();
+    closeDiexModal();
+    showToast(`${rotulo} incluída no processo para montagem e impressão!`);
+  });
+
+  $("btn-diex-abrir-site").addEventListener("click", () => {
+    syncDiexInputsToState();
+    const url = montarUrlSiteRequisicoes(state.diex.siteUrl, state.diex.data);
+    window.open(url, "_blank", "noopener,noreferrer");
+  });
+
+  window.addEventListener("pagehide", saveDiexDraftSession);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveDiexDraftSession();
+  });
+}
+
 async function bootstrap() {
   initTheme();
   wireEvents();
-  $("origin-hint").textContent = window.location.origin;
+  mostrarCarregando();
 
-  // 1. Verificar link direto de acesso (#acesso=...) antes de qualquer coisa
-  const magicPayload = decodeAccessPayload(window.location.hash);
-  if (magicPayload) {
+  // 1. Link com a chave (#acesso=...): guarda e tira do endereço, para não ficar
+  //    visível na barra nem ir parar num favorito ou print.
+  const doLink = decodeAccessPayload(window.location.hash);
+  if (doLink) {
     try {
-      window.history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.search
-      );
-      sessionStorage.setItem(STORAGE_KEYS.appsUrlSession, magicPayload.u);
-      sessionStorage.setItem(STORAGE_KEYS.appsTokenSession, magicPayload.t);
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
     } catch {}
-    await connectWithProvider(
-      new AppsScriptProvider(magicPayload.u, magicPayload.t),
-      $("btn-connect-apps")
-    );
+    guardarChave(doLink);
+  }
+
+  // 2. Chave do link ou de antes (recarregar a página não pede o link de novo).
+  const chave = doLink || lerChave();
+  if (chave) {
+    await abrirCom(new AppsScriptProvider(chave.u, chave.t));
     return;
   }
 
-  // Preencher preferências públicas opcionais / sessão ativa
-  let sessionUrl = "";
-  let sessionToken = "";
-  try {
-    sessionUrl = sessionStorage.getItem(STORAGE_KEYS.appsUrlSession) || "";
-    sessionToken = sessionStorage.getItem(STORAGE_KEYS.appsTokenSession) || "";
-    const savedAppsUrl =
-      sessionUrl ||
-      localStorage.getItem(STORAGE_KEYS.appsUrl) ||
-      APP_PUBLIC_CONFIG.defaultAppsScriptUrl;
-    const savedClient =
-      localStorage.getItem(STORAGE_KEYS.oauthClient) ||
-      APP_PUBLIC_CONFIG.defaultOAuthClientId;
-    const savedFolder =
-      localStorage.getItem(STORAGE_KEYS.oauthFolder) ||
-      APP_PUBLIC_CONFIG.defaultDriveFolderId;
-    if (savedAppsUrl) $("input-apps-url").value = savedAppsUrl;
-    if (sessionToken) $("input-apps-token").value = sessionToken;
-    if (savedClient) $("input-oauth-client").value = savedClient;
-    if (savedFolder) $("input-oauth-folder").value = savedFolder;
-  } catch {}
-
-  if (sessionUrl && sessionToken) {
-    await connectWithProvider(
-      new AppsScriptProvider(sessionUrl, sessionToken),
-      $("btn-connect-apps")
-    );
-    return;
-  }
-
-  // Detectar servidor local automaticamente na porta padrão (8765) ou ?local=1
-  const host = window.location.hostname;
-  const port = window.location.port;
-  const isLocalHost = host === "127.0.0.1" || host === "localhost";
-  if (isLocalHost && (port === "8765" || window.location.search.includes("local=1"))) {
+  // 3. No PC do BCMS: servidor local na porta 8765 (ou ?local=1) abre direto.
+  const isLocalHost = ["127.0.0.1", "localhost"].includes(window.location.hostname);
+  if (isLocalHost && (window.location.port === "8765" || window.location.search.includes("local=1"))) {
+    mostrarCarregando("Procurando o servidor local…");
     const localApi = new LocalApiProvider();
     const status = await localApi.detect();
     if (status && status.tem_banco) {
-      $("local-server-banner").classList.remove("hidden");
-      $("local-server-meta").textContent = `${status.pasta} · banco com ${formatBytes(status.banco_bytes)} pronto para consulta imediata.`;
-      await connectWithProvider(localApi, $("btn-connect-local-api"));
+      await abrirCom(localApi);
+      return;
     }
   }
+
+  mostrarErroAbertura(ERRO_SEM_CHAVE);
 }
 
 bootstrap();

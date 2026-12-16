@@ -7,8 +7,8 @@
   <meta name="description" content="Sistema institucional de consulta, pesquisa e download de Notas de Empenho (NE), Notas de Crédito (NC), Requisições e Processos Escaneados do BCMS — conectado ao Google Drive privado.">
   <title>Acervo Digital SIAFI — Consulta de Empenhos e Créditos · BCMS</title>
   <link rel="icon" type="image/png" href="assets/BCMS.png">
-  <link rel="stylesheet" href="design-tokens.css?v=20261208b">
-  <link rel="stylesheet" href="styles.css?v=20261208b">
+  <link rel="stylesheet" href="design-tokens.css?v=20261209">
+  <link rel="stylesheet" href="styles.css?v=20261215">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Pular para o conteúdo principal</a>
@@ -27,7 +27,7 @@
       <div class="topbar-actions">
         <span id="conn-status-pill" class="status-pill" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="conn-status-text">Desconectado do Drive</span>
+          <span id="conn-status-text">Carregando…</span>
         </span>
         <span id="lgpd-pill" class="status-pill" title="NEs e NCs de pagamento direto a militares têm CPF, dados pessoais, valores e PDFs ocultados na origem">
           🔒 LGPD: Dados Militares Ocultos
@@ -44,117 +44,26 @@
         <button id="btn-refresh" type="button" class="btn btn-sm hidden" title="Recarregar banco e mapa de PDFs do Drive">
           Atualizar Base
         </button>
-        <button id="btn-disconnect" type="button" class="btn btn-sm hidden">
-          Trocar Conexão
+        <button id="btn-disconnect" type="button" class="btn btn-sm hidden" title="Encerra a sessão nesta aba. Para voltar, use o link com a chave de acesso.">
+          Sair
         </button>
       </div>
     </header>
 
     <main id="main-content">
-      <!-- 1. GATE DE CONEXÃO PRIVADA -->
-      <section id="connect-section" class="card connect-panel" aria-labelledby="connect-heading">
-        <div class="connect-hero">
-          <h2 id="connect-heading">Conexão Privada ao Acervo no Google Drive</h2>
-          <p>Seus PDFs oficiais, processos escaneados e o banco de dados (<span class="code-chip">banco_consulta_bcms.json</span>) ficam protegidos exclusivamente no seu Google Drive, sem exposição no GitHub.</p>
-        </div>
-
-        <div class="security-banner">
-          <span aria-hidden="true">🔒</span>
-          <div>
-            <strong>Proteção de Acesso Ativa:</strong> esta página pública contém apenas a interface de leitura. Nenhum empenho, nota de crédito, empresa ou documento é carregado sem autenticação no seu Drive ou seleção local.
+      <!-- 1. ABERTURA: o acervo carrega sozinho pelo link com a chave de acesso -->
+      <section id="connect-section" class="gate" aria-labelledby="gate-titulo">
+        <div class="gate__cartao">
+          <img class="gate__brasao" src="assets/BCMS.png" alt="" width="88" height="88">
+          <div id="gate-carregando" class="gate__estado">
+            <h2 id="gate-titulo" class="gate__titulo">Carregando o sistema</h2>
+            <p id="gate-passo" class="gate__texto" role="status" aria-live="polite">Conectando ao acervo…</p>
+            <div class="gate__barra" aria-hidden="true"><span></span></div>
           </div>
-        </div>
-
-        <div id="local-server-banner" class="local-detected-banner hidden">
-          <div>
-            <strong>Servidor Local Detectado (127.0.0.1)</strong>
-            <span id="local-server-meta">Banco local pronto na pasta Acervo-Empenhos-BCMS-2026.</span>
-          </div>
-          <button id="btn-connect-local-api" type="button" class="btn btn-primary">
-            Abrir Acervo Local Agora
-          </button>
-        </div>
-
-        <div class="mode-tabs" role="tablist" aria-label="Método de conexão com o acervo">
-          <button id="tab-mode-apps" type="button" class="mode-tab" role="tab" aria-selected="true" aria-controls="panel-mode-apps">
-            Google Drive (Apps Script · 2 min)
-          </button>
-          <button id="tab-mode-oauth" type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-mode-oauth">
-            Google Drive (OAuth Google)
-          </button>
-          <button id="tab-mode-folder" type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-mode-folder">
-            Pasta Local no PC (Chrome / Edge)
-          </button>
-        </div>
-
-        <div id="connect-error" class="alert-error hidden" role="alert"></div>
-
-        <!-- Modo Apps Script -->
-        <form id="panel-mode-apps" class="form-stack" role="tabpanel" aria-labelledby="tab-mode-apps">
-          <div class="field">
-            <label for="input-apps-url">URL do Web App (Google Apps Script)</label>
-            <input id="input-apps-url" type="url" autocomplete="url" placeholder="https://script.google.com/macros/s/.../exec" required>
-            <span class="hint">URL terminada em <span class="code-chip">/exec</span> gerada ao implantar o arquivo <span class="code-chip">google-apps-script/Code.gs</span> na sua conta Google.</span>
-          </div>
-          <div class="field">
-            <label for="input-apps-token">Token Secreto de Acesso (ACCESS_TOKEN)</label>
-            <input id="input-apps-token" type="password" autocomplete="current-password" placeholder="Digite o token configurado nas propriedades do Apps Script" required>
-            <span class="hint">Enviado exclusivamente no corpo <span class="code-chip">POST</span> (nunca na URL) para validar o acesso à sua pasta.</span>
-          </div>
-          <label class="checkbox-inline">
-            <input id="chk-remember-apps" type="checkbox" checked>
-            <span>Lembrar URL neste navegador e manter token apenas enquanto a aba estiver aberta</span>
-          </label>
-          <div>
-            <button id="btn-connect-apps" type="submit" class="btn btn-primary">
-              Conectar e Carregar Acervo do Drive
-            </button>
-          </div>
-
-          <details class="guide-details">
-            <summary>Passo a passo rápido para ativar no seu Google Drive (2 minutos)</summary>
-            <ol>
-              <li>No computador, execute <span class="code-chip">atualizar_banco.bat</span> para gerar <span class="code-chip">banco_consulta_bcms.json</span> dentro da pasta <span class="code-chip">Acervo-Empenhos-BCMS-2026</span> sincronizada com o Google Drive.</li>
-              <li>Abra essa pasta no Google Drive Web e copie o <strong>ID da pasta</strong> na barra de endereços (<span class="code-chip">.../folders/&lt;ID_DA_PASTA&gt;</span>).</li>
-              <li>Acesse <a href="https://script.google.com" target="_blank" rel="noopener noreferrer">script.google.com</a>, crie um novo projeto e cole o código de <span class="code-chip">google-apps-script/Code.gs</span>.</li>
-              <li>Em <strong>Configurações do projeto → Propriedades do script</strong>, crie <span class="code-chip">ROOT_FOLDER_ID</span> e <span class="code-chip">ACCESS_TOKEN</span>.</li>
-              <li>Clique em <strong>Implantar → Nova implantação → App da Web</strong> (<em>Executar como: Eu</em> | <em>Quem pode acessar: Qualquer pessoa</em>) e cole a URL <span class="code-chip">/exec</span> acima.</li>
-            </ol>
-          </details>
-        </form>
-
-        <!-- Modo OAuth 2.0 -->
-        <form id="panel-mode-oauth" class="form-stack hidden" role="tabpanel" aria-labelledby="tab-mode-oauth">
-          <div class="field">
-            <label for="input-oauth-client">OAuth 2.0 Client ID (Google Cloud Console)</label>
-            <input id="input-oauth-client" type="text" placeholder="1234567890-abcdef.apps.googleusercontent.com" required>
-            <span class="hint">Origem autorizada em JavaScript para este site: <span id="origin-hint" class="code-chip"></span></span>
-          </div>
-          <div class="field">
-            <label for="input-oauth-folder">ID da Pasta no Google Drive (Acervo-Empenhos-BCMS-2026)</label>
-            <input id="input-oauth-folder" type="text" placeholder="1AbCDefGhIjKlMnOpQrStUvWxYz" required>
-            <span class="hint">Respeita diretamente o compartilhamento ACL da pasta no Google Drive (somente contas com permissão na pasta conseguem baixar os PDFs).</span>
-          </div>
-          <label class="checkbox-inline">
-            <input id="chk-remember-oauth" type="checkbox" checked>
-            <span>Lembrar Client ID e ID da Pasta neste navegador</span>
-          </label>
-          <div>
-            <button id="btn-connect-oauth" type="submit" class="btn btn-primary">
-              Entrar com Google e Abrir Drive
-            </button>
-          </div>
-        </form>
-
-        <!-- Modo Pasta Local -->
-        <div id="panel-mode-folder" class="form-stack hidden" role="tabpanel" aria-labelledby="tab-mode-folder">
-          <p style="margin:0;color:var(--text-secondary);">
-            Selecione diretamente a pasta <span class="code-chip">G:\Meu Drive\REPO\Acervo-Empenhos-BCMS-2026</span> no seu computador. Todos os PDFs são lidos localmente no navegador sem subir nada para a internet.
-          </p>
-          <div>
-            <button id="btn-connect-folder" type="button" class="btn btn-primary">
-              Selecionar Pasta Acervo-Empenhos-BCMS-2026
-            </button>
+          <div id="gate-erro" class="gate__estado gate__estado--erro hidden" role="alert">
+            <h2 id="gate-erro-titulo" class="gate__titulo"></h2>
+            <p id="gate-erro-texto" class="gate__texto"></p>
+            <button id="gate-tentar" type="button" class="btn btn-primary hidden">Tentar de novo</button>
           </div>
         </div>
       </section>
@@ -693,7 +602,15 @@
                   <label for="proc-req-reservar-folhas">Reservar folhas no Índice para a Requisição física (ex: 1 ou 2 págs.):</label>
                   <input id="proc-req-reservar-folhas" type="number" min="0" max="50" value="0" class="proc-req-num-input">
                 </div>
-                <span class="hint">Se reservar páginas, o Índice marcará a faixa da Requisição após o Termo de Abertura e numerará NC, Certidões e NE na sequência real (sem inserir páginas em branco no PDF).</span>
+                <div class="proc-req-subrow" style="margin-top:4px;">
+                  <button id="btn-open-diex-modal" type="button" class="btn btn-sm btn-primary">
+                    Gerar DIEx (Req. / Reforço / Anulação)
+                  </button>
+                  <button id="btn-open-site-req" type="button" class="btn btn-sm">
+                    Abrir no Site de Requisições (Word/PCA)
+                  </button>
+                </div>
+                <span class="hint">Você pode gerar o DIEx oficial em PDF aqui mesmo (já entra no processo para assinatura) ou reservar páginas no Índice sem inserir páginas em branco.</span>
               </div>
               <div id="proc-req-case-2-box" class="proc-req-subbox hidden">
                 <div class="proc-req-subrow">
@@ -730,6 +647,7 @@
             <div class="pdf-tabs" aria-label="Geração individual de peças">
               <button id="btn-gen-capa" type="button" class="pdf-tab-btn">Gerar Capa</button>
               <button id="btn-gen-abertura" type="button" class="pdf-tab-btn">Termo de Abertura</button>
+              <button id="btn-gen-diex-shortcut" type="button" class="pdf-tab-btn">Gerar DIEx</button>
               <button id="btn-gen-certidoes" type="button" class="pdf-tab-btn">Certidões</button>
               <button id="btn-gen-encerramento" type="button" class="pdf-tab-btn">Termo de Encerramento</button>
               <button id="btn-gen-indice" type="button" class="pdf-tab-btn">Gerar Índice</button>
@@ -756,9 +674,316 @@
     </div>
   </div>
 
+  <!-- MODAL GERADOR DE DIEx (REQUISIÇÃO / REFORÇO / ANULAÇÃO) -->
+  <div id="diex-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="diex-modal-title">
+    <div class="modal-shell proc-modal-shell">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="badge badge-ne">GERADOR DE DIEx</span>
+          <h2 id="diex-modal-title" class="mono">Requisição / Reforço / Anulação</h2>
+          <span id="diex-total-badge" class="badge badge-ok mono">R$ 0,00</span>
+        </div>
+        <div class="modal-header-actions">
+          <div class="stage-toggle-group" role="tablist" aria-label="Tipo de DIEx">
+            <button id="tab-diex-req" type="button" class="btn btn-sm is-stage-active" role="tab" aria-selected="true" data-diex-tipo="REQUISICAO">Requisição Inicial</button>
+            <button id="tab-diex-ref" type="button" class="btn btn-sm" role="tab" aria-selected="false" data-diex-tipo="REFORCO">Reforço</button>
+            <button id="tab-diex-anu" type="button" class="btn btn-sm" role="tab" aria-selected="false" data-diex-tipo="ANULACAO">Anulação</button>
+          </div>
+          <button id="btn-diex-close" type="button" class="btn btn-sm btn-primary" aria-label="Fechar gerador de DIEx (Esc)">Fechar</button>
+        </div>
+      </div>
+
+      <div class="modal-body-split proc-modal-body">
+        <div class="modal-details-pane proc-config-pane">
+          <div id="diex-origin-banner" class="security-banner" style="padding:10px 12px;font-size:var(--fs-xs);"></div>
+          <div id="diex-alerts-box" class="proc-alerts-box hidden"></div>
+
+          <section class="detail-section">
+            <h3>1. Identificação do DIEx e Requisitante</h3>
+            <div class="kv-grid">
+              <div class="field">
+                <label for="diex-num">Nº / Origem do DIEx</label>
+                <input id="diex-num" type="text" placeholder="Ex: 115-COSM/CMDO/BCMS">
+              </div>
+              <div class="field">
+                <label for="diex-nup">NUP (Processo NUP)</label>
+                <input id="diex-nup" type="text" class="mono" placeholder="Ex: 64619.004672/2026-56">
+              </div>
+              <div class="field">
+                <label for="diex-data">Data do DIEx</label>
+                <input id="diex-data" type="date">
+              </div>
+              <div class="field">
+                <label for="diex-modo-ass">Modo de Assinatura</label>
+                <select id="diex-modo-ass">
+                  <option value="DIGITAL">Digital (Gov.br / SPED)</option>
+                  <option value="FISICA">Física (Impressa / Manuscrita)</option>
+                </select>
+              </div>
+            </div>
+            <div class="kv-grid" style="margin-top:8px;">
+              <div class="field">
+                <label for="diex-req-preset">Preenchimento rápido da Seção</label>
+                <select id="diex-req-preset"></select>
+              </div>
+              <div class="field">
+                <label for="diex-req-posto">Posto / Grad</label>
+                <select id="diex-req-posto"></select>
+              </div>
+              <div class="field">
+                <label for="diex-req-nome">Nome do Requisitante</label>
+                <input id="diex-req-nome" type="text" placeholder="Nome completo de guerra ou civil">
+              </div>
+              <div class="field">
+                <label for="diex-req-funcao">Função do Requisitante</label>
+                <input id="diex-req-funcao" type="text" placeholder="Ex: Chefe da Seção de Manutenção (COSM)">
+              </div>
+            </div>
+            <label class="proc-req-check" style="margin-top:6px;">
+              <input id="diex-req-resp" type="checkbox">
+              <span>Assinando "Respondendo pela Chefia / função"</span>
+            </label>
+          </section>
+
+          <!-- Painel especifico REQUISICAO -->
+          <div id="diex-panel-req" class="diex-type-panel">
+            <section class="detail-section">
+              <h3>2. Licitação, Finalidade, Tipo e PCA</h3>
+              <div class="kv-grid">
+                <div class="field">
+                  <label for="diex-objeto">Objeto</label>
+                  <select id="diex-objeto">
+                    <option value="MATERIAL">Aquisição de material</option>
+                    <option value="SERVICO">Contratação de serviço</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="diex-modalidade">Modalidade</label>
+                  <select id="diex-modalidade"></select>
+                </div>
+                <div class="field">
+                  <label for="diex-tipo-un">Tipo de Unidade (SRP)</label>
+                  <select id="diex-tipo-un"></select>
+                </div>
+                <div class="field">
+                  <label for="diex-lic-num">Nº Pregão / Dispensa / Contrato</label>
+                  <input id="diex-lic-num" type="text" class="mono" placeholder="Ex: 90001/2026">
+                </div>
+                <div class="field">
+                  <label for="diex-lic-ugg">UASG Gerenciadora (6 dígitos)</label>
+                  <input id="diex-lic-ugg" type="text" class="mono" maxlength="6" placeholder="160329">
+                </div>
+                <div class="field">
+                  <label for="diex-lic-om">OM Gerenciadora</label>
+                  <input id="diex-lic-om" type="text" placeholder="Ex: BCMS">
+                </div>
+                <div id="diex-fund-disp-wrap" class="field hidden">
+                  <label for="diex-fund-disp">Fundamento Dispensa</label>
+                  <select id="diex-fund-disp"></select>
+                </div>
+                <div id="diex-fund-inex-wrap" class="field hidden">
+                  <label for="diex-fund-inex">Fundamento Inexigibilidade</label>
+                  <select id="diex-fund-inex"></select>
+                </div>
+                <div class="field">
+                  <label for="diex-tipo-emp">Tipo de Empenho</label>
+                  <select id="diex-tipo-emp"></select>
+                </div>
+                <div class="field">
+                  <label for="diex-fin-id">Finalidade</label>
+                  <select id="diex-fin-id"></select>
+                </div>
+              </div>
+              <div id="diex-fin-outra-wrap" class="field hidden" style="margin-top:6px;">
+                <label for="diex-fin-outra">Texto livre da finalidade</label>
+                <input id="diex-fin-outra" type="text" placeholder="Descreva a necessidade da Organização Militar">
+              </div>
+              <div class="kv-grid" style="margin-top:8px;">
+                <div class="field">
+                  <label class="proc-req-check">
+                    <input id="diex-ctr-possui" type="checkbox">
+                    <span>Possui Contrato vigente?</span>
+                  </label>
+                  <input id="diex-ctr-num" type="text" class="mono hidden" placeholder="Nº do Contrato (ex: 12/2026)" style="margin-top:4px;">
+                </div>
+                <div class="field">
+                  <label class="proc-req-check">
+                    <input id="diex-pca-consta" type="checkbox" checked>
+                    <span>Consta no PCA 2026?</span>
+                  </label>
+                </div>
+              </div>
+              <div id="diex-pca-sim-wrap" class="kv-grid" style="margin-top:6px;">
+                <div class="field">
+                  <label for="diex-pca-classe">Classe / Grupo PCA</label>
+                  <input id="diex-pca-classe" type="text" placeholder="Ex: 2540 - Acessórios para Veículos">
+                </div>
+                <div class="field">
+                  <label for="diex-pca-nr">Nº da Contratação PCA</label>
+                  <input id="diex-pca-nr" type="text" class="mono" placeholder="Ex: 160329-42/2026">
+                </div>
+              </div>
+              <div id="diex-pca-nao-wrap" class="field hidden" style="margin-top:6px;">
+                <label for="diex-pca-just">Justificativa de dispensa de previsão no PCA</label>
+                <input id="diex-pca-just" type="text" placeholder="Ex: Despesa superveniente / pequeno vulto / emenda">
+              </div>
+            </section>
+          </div>
+
+          <!-- Painel especifico REFORCO -->
+          <div id="diex-panel-ref" class="diex-type-panel hidden">
+            <section class="detail-section">
+              <h3>2. Empenho Original e Motivo do Reforço</h3>
+              <div class="kv-grid">
+                <div class="field">
+                  <label for="diex-ref-ug">UG Executora</label>
+                  <input id="diex-ref-ug" type="text" class="mono" maxlength="6">
+                </div>
+                <div class="field">
+                  <label for="diex-ref-ne">Nº da NE Original</label>
+                  <input id="diex-ref-ne" type="text" class="mono">
+                </div>
+                <div class="field">
+                  <label for="diex-ref-motivo">Motivo do Reforço</label>
+                  <select id="diex-ref-motivo"></select>
+                </div>
+                <div class="field">
+                  <label for="diex-ref-detalhe">Complemento do motivo (opcional)</label>
+                  <input id="diex-ref-detalhe" type="text" placeholder="Observação adicional do motivo">
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Painel especifico ANULACAO -->
+          <div id="diex-panel-anu" class="diex-type-panel hidden">
+            <section class="detail-section">
+              <h3>2. Motivo e Conferência no SIAFI (Anulação)</h3>
+              <div class="kv-grid">
+                <div class="field">
+                  <label for="diex-anu-motivo">Motivo da Anulação</label>
+                  <select id="diex-anu-motivo"></select>
+                </div>
+                <div class="field">
+                  <label for="diex-anu-detalhe">Complemento do motivo (opcional)</label>
+                  <input id="diex-anu-detalhe" type="text" placeholder="Ex: Reempenho para alteração de PI">
+                </div>
+              </div>
+              <div class="proc-req-subrow" style="margin-top:8px;">
+                <label class="proc-req-check">
+                  <input id="diex-anu-siafi" type="checkbox">
+                  <span><strong>Conferi o saldo a liquidar no SIAFI</strong> (não alcança parcela liquidada)</span>
+                </label>
+                <label class="proc-req-check">
+                  <input id="diex-anu-reemp" type="checkbox">
+                  <span>Haverá reempenho posterior do crédito devolvido</span>
+                </label>
+              </div>
+              <div id="diex-anu-list" class="diex-items-editor" style="margin-top:10px;"></div>
+            </section>
+          </div>
+
+          <!-- Crédito Orçamentário (Req e Reforço) -->
+          <section id="diex-credito-section" class="detail-section">
+            <h3>3. Fonte de Recurso (Nota de Crédito)</h3>
+            <div class="kv-grid">
+              <div class="field">
+                <label for="diex-nc">Nota de Crédito (NC)</label>
+                <input id="diex-nc" type="text" class="mono" placeholder="Ex: 2026NC415767">
+              </div>
+              <div class="field">
+                <label for="diex-nc-emit">UG Emitente</label>
+                <input id="diex-nc-emit" type="text" class="mono" placeholder="Ex: 160504">
+              </div>
+              <div class="field">
+                <label for="diex-nc-ug">UG Executora</label>
+                <input id="diex-nc-ug" type="text" class="mono" placeholder="160329">
+              </div>
+              <div class="field">
+                <label for="diex-nc-nd">ND (6 dígitos)</label>
+                <input id="diex-nc-nd" type="text" class="mono" maxlength="6" placeholder="339030">
+              </div>
+              <div class="field">
+                <label for="diex-nc-pi">Plano Interno (PI)</label>
+                <input id="diex-nc-pi" type="text" class="mono">
+              </div>
+              <div class="field">
+                <label for="diex-nc-ptres">PTRES</label>
+                <input id="diex-nc-ptres" type="text" class="mono">
+              </div>
+              <div class="field">
+                <label for="diex-nc-ugr">UGR</label>
+                <input id="diex-nc-ugr" type="text" class="mono">
+              </div>
+              <div class="field" style="justify-content:flex-end;">
+                <label class="proc-req-check">
+                  <input id="diex-anexar-nc" type="checkbox" checked>
+                  <span>Citar cópia da NC nos Anexos</span>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <!-- Itens Editáveis (Req e Reforço) -->
+          <section id="diex-itens-section" class="detail-section">
+            <div class="section-head-inline">
+              <h3>4. Fornecedores e Itens do DIEx</h3>
+              <button id="btn-diex-add-item" type="button" class="btn btn-sm">+ Adicionar Item</button>
+            </div>
+            <div id="diex-itens-editor" class="diex-items-editor"></div>
+          </section>
+
+          <details class="guide-details">
+            <summary>Autoridades do Despacho (Fiscal Adm / OD) e URL do Site de Requisições</summary>
+            <div class="kv-grid" style="margin-top:8px;">
+              <div class="field">
+                <label for="diex-fisc-posto">Fiscal Adm · Posto</label>
+                <input id="diex-fisc-posto" type="text">
+              </div>
+              <div class="field">
+                <label for="diex-fisc-nome">Fiscal Adm · Nome</label>
+                <input id="diex-fisc-nome" type="text">
+              </div>
+              <div class="field">
+                <label for="diex-od-posto">Ordenador Desp. · Posto</label>
+                <input id="diex-od-posto" type="text">
+              </div>
+              <div class="field">
+                <label for="diex-od-nome">Ordenador Desp. · Nome</label>
+                <input id="diex-od-nome" type="text">
+              </div>
+              <div class="field" style="grid-column:1/-1;">
+                <label for="diex-site-url">URL do Site de Requisições (Cloud Run ou Local)</label>
+                <input id="diex-site-url" type="url" placeholder="https://requisicoes-bcms-4erwnv4hgq-rj.a.run.app">
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="modal-pdf-pane">
+          <div class="pdf-toolbar proc-actions-toolbar">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button id="btn-diex-gerar" type="button" class="btn btn-sm btn-primary">Gerar PDF / Prévia</button>
+              <button id="btn-diex-incluir-proc" type="button" class="btn btn-sm btn-emerald" disabled>Incluir no Processo do Montador</button>
+              <button id="btn-diex-salvar-acervo" type="button" class="btn btn-sm hidden" disabled>Salvar no Acervo</button>
+              <button id="btn-diex-baixar" type="button" class="btn btn-sm" disabled>Baixar PDF</button>
+              <button id="btn-diex-abrir-site" type="button" class="btn btn-sm">Abrir no Site de Requisições (Word/PCA)</button>
+            </div>
+          </div>
+          <div id="diex-pdf-stage" class="pdf-viewer-stage">
+            <div class="pdf-placeholder">
+              <strong>Pronto para gerar o DIEx Oficial</strong>
+              <span>Confira os campos pré-preenchidos a partir da NE/NC/TG e clique em <strong>Gerar PDF / Prévia</strong>, ou abra pré-preenchido no Site de Requisições para emitir em Word (.docx) ou consultar PCA/Pregões.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="js/vendor/pdf-lib.min.js?v=1.17.1"></script>
-  <script type="module" src="js/app.js?v=20261208b"></script>
+  <script type="module" src="js/app.js?v=20261215"></script>
 </body>
 </html>

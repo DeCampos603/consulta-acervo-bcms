@@ -6,6 +6,7 @@ export const APP_PUBLIC_CONFIG = {
   defaultAppsScriptUrl: "",
   defaultOAuthClientId: "",
   defaultDriveFolderId: "",
+  defaultRequisicoesSiteUrl: "https://requisicoes-bcms-135422124344.southamerica-east1.run.app",
 };
 
 const BRL_FORMATTER = new Intl.NumberFormat("pt-BR", {
@@ -96,6 +97,16 @@ export function encodeAccessPayload(url, token) {
   let bin = "";
   for (let i = 0; i < jsonBytes.length; i++) {
     bin += String.fromCharCode(jsonBytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function encodeUtf8Base64Url(obj) {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < jsonBytes.length; i += chunk) {
+    bin += String.fromCharCode(...jsonBytes.subarray(i, i + chunk));
   }
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
