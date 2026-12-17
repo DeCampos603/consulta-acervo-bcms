@@ -673,6 +673,46 @@
               </div>
             </fieldset>
 
+            <fieldset id="proc-nc-mode-box" class="proc-req-mode-box proc-mode-fieldset">
+              <legend class="proc-mode-legend">Situação da Nota de Crédito (1 ou mais NCs)</legend>
+              <div class="proc-req-case-tabs" role="group" aria-label="Situação da Nota de Crédito">
+                <button id="btn-nc-case-1" type="button" class="btn btn-sm proc-req-case-btn" aria-pressed="false">
+                  1. NC já impressa (reservar folhas no Índice)
+                </button>
+                <button id="btn-nc-case-2" type="button" class="btn btn-sm proc-req-case-btn is-active" aria-pressed="true">
+                  2. Usar Nota(s) de Crédito em PDF (Acervo / anexar)
+                </button>
+              </div>
+              <div id="proc-nc-case-1-box" class="proc-req-subbox hidden">
+                <div class="proc-req-subrow">
+                  <label for="proc-nc-reservar-folhas">Páginas de Nota(s) de Crédito física(s) a reservar no Índice (ex: 1, 2 ou 3 págs.):</label>
+                  <input id="proc-nc-reservar-folhas" type="number" inputmode="numeric" min="0" max="50" value="0" class="proc-req-num-input" aria-describedby="proc-nc-reserva-hint">
+                  <button id="btn-nc-count-acervo" type="button" class="btn btn-sm hidden" title="Contar automaticamente as páginas das NCs em PDF no acervo">
+                    Contar do PDF
+                  </button>
+                </div>
+                <span id="proc-nc-reserva-hint" class="hint">Para processos com 1 ou mais Notas de Crédito já impressas em papel ou fora do Drive: reserva as folhas no Índice sem imprimir páginas em branco e numera corretamente Certidões, NE e Termo de Encerramento.</span>
+              </div>
+              <div id="proc-nc-case-2-box" class="proc-req-subbox">
+                <div class="proc-add-ne-row">
+                  <input id="input-proc-add-nc" type="text" list="dl-proc-ncs" placeholder="Adicionar outra NC do acervo (ex: 2026NC417912)...">
+                  <datalist id="dl-proc-ncs"></datalist>
+                  <button id="btn-proc-add-nc" type="button" class="btn btn-sm">+ Adicionar NC</button>
+                </div>
+                <div class="proc-req-subrow">
+                  <label class="btn btn-sm btn-primary" for="input-proc-upload-nc" style="cursor:pointer;">
+                    + Anexar Nota(s) de Crédito (PDF)
+                  </label>
+                  <input id="input-proc-upload-nc" type="file" accept="application/pdf" multiple class="sr-only">
+                  <span id="proc-nc-upload-status" class="hint">Nenhuma NC em PDF incluída ainda.</span>
+                </div>
+                <label class="proc-req-check" for="chk-proc-skip-stamp-nc">
+                  <input id="chk-proc-skip-stamp-nc" type="checkbox">
+                  <span>Pular carimbo na Nota de Crédito (caso o PDF já possua carimbo físico)</span>
+                </label>
+              </div>
+            </fieldset>
+
             <fieldset id="proc-cert-mode-box" class="proc-req-mode-box proc-mode-fieldset">
               <legend class="proc-mode-legend">Situação das Certidões</legend>
               <div class="proc-req-case-tabs" role="group" aria-label="Situação das Certidões">
@@ -1085,6 +1125,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="js/vendor/pdf-lib.min.js?v=1.17.1" defer></script>
-  <script type="module" src="js/app.js?v=20261217a"></script>
+  <script type="module" src="js/app.js?v=20261217b"></script>
 </body>
 </html>

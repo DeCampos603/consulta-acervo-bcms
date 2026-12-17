@@ -224,6 +224,61 @@ const cronRefErr = pb.validarCronologiaDatas({
 });
 assert.equal(cronRefErr.erros.length, 1);
 
+// 8. Múltiplas NCs em PDF (2 NCs = 3 págs agrupadas em uma linha no Índice) + Certidões reservadas
+const ncBytes2 = await criarPdfSimples("NOTA DE CREDITO 2", 2);
+const resMultiNc = await pb.montarProcessoPdf({
+  capaBytes,
+  pecas: [
+    { rotulo: "Termo de Abertura", bytes: taBytes },
+    { rotulo: "Nota de crédito", bytes: ncBytes },
+    { rotulo: "Nota de crédito", bytes: ncBytes2 },
+    { rotulo: "Notas de Empenho", bytes: neBytes },
+    { rotulo: "Termo de Encerramento", bytes: teBytes },
+  ],
+  incluirIndice: true,
+  aplicarCarimbo: false,
+  reservarFolhasRequisicao: 2,
+  reservarFolhasNc: 9, // ignorado pois há PDFs de NC incluídos
+  reservarFolhasCertidoes: 3,
+  brasaoBytes,
+});
+assert.equal(resMultiNc.totalFolhas, 12);
+assert.equal(resMultiNc.totalPaginas, 9); // Capa + Índice + TA(1) + NC1(1) + NC2(2) + NE(2) + TE(1)
+assert.deepEqual(resMultiNc.itensIndice, [
+  { ordem: 1, documento: "Termo de Abertura", paginas: "01" },
+  { ordem: 2, documento: "Requisição", paginas: "02–03" },
+  { ordem: 3, documento: "Nota de crédito", paginas: "04–06" },
+  { ordem: 4, documento: "Certidões", paginas: "07–09" },
+  { ordem: 5, documento: "Notas de Empenho", paginas: "10–11" },
+  { ordem: 6, documento: "Termo de Encerramento", paginas: "12" },
+]);
+
+// 9. Processo com Requisição (2 fls) + 2 NCs físicas (3 fls) + Certidões físicas (4 fls) reservadas
+const resReservaNc = await pb.montarProcessoPdf({
+  capaBytes,
+  pecas: [
+    { rotulo: "Termo de Abertura", bytes: taBytes },
+    { rotulo: "Notas de Empenho", bytes: neBytes },
+    { rotulo: "Termo de Encerramento", bytes: teBytes },
+  ],
+  incluirIndice: true,
+  aplicarCarimbo: false,
+  reservarFolhasRequisicao: 2,
+  reservarFolhasNc: 3,
+  reservarFolhasCertidoes: 4,
+  brasaoBytes,
+});
+assert.equal(resReservaNc.totalFolhas, 13);
+assert.equal(resReservaNc.totalPaginas, 6); // Capa + Índice + TA(1) + NE(2) + TE(1)
+assert.deepEqual(resReservaNc.itensIndice, [
+  { ordem: 1, documento: "Termo de Abertura", paginas: "01" },
+  { ordem: 2, documento: "Requisição", paginas: "02–03" },
+  { ordem: 3, documento: "Nota de crédito", paginas: "04–06" },
+  { ordem: 4, documento: "Certidões", paginas: "07–10" },
+  { ordem: 5, documento: "Notas de Empenho", paginas: "11–12" },
+  { ordem: 6, documento: "Termo de Encerramento", paginas: "13" },
+]);
+
 const outDir = process.env.PROC_OUT_DIR;
 if (outDir) {
   fs.writeFileSync(path.join(outDir, "etapa2_sem_ne.pdf"), resEtapa2SemNe.bytes);
@@ -232,4 +287,4 @@ if (outDir) {
   fs.writeFileSync(path.join(outDir, "anulacao_sem_certs.pdf"), resAnulacao.bytes);
 }
 
-console.log("OK test_process_builder.mjs (7 cenários validados)");
+console.log("OK test_process_builder.mjs (9 cenários validados)");

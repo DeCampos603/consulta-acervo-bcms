@@ -648,6 +648,7 @@ def montar_processo_completo(
     numerar_carimbo: bool = True,
     aplicar_rubrica: bool = True,
     reservar_folhas_requisicao: int = 0,
+    reservar_folhas_nc: int = 0,
     reservar_folhas_certidoes: int = 0,
     reservar_folhas_ne: int = 0,
     rotulo_requisicao: str = "Requisição",
@@ -668,15 +669,19 @@ def montar_processo_completo(
 
     rot_req = (rotulo_requisicao or "Requisição").strip() or "Requisição"
     rotulos_req = {"Requisição", "Requisição de Reforço", "Requisição de Anulação", rot_req}
+    rotulos_nc = {"Nota de crédito", "Notas de crédito"}
 
     reserva_req_qtd = max(0, min(50, int(reservar_folhas_requisicao or 0)))
+    reserva_nc_qtd = max(0, min(50, int(reservar_folhas_nc or 0)))
     reserva_cert_qtd = max(0, min(50, int(reservar_folhas_certidoes or 0)))
     reserva_ne_qtd = max(0, min(50, int(reservar_folhas_ne or 0)))
     tem_peca_req = any(p.rotulo in rotulos_req and _peca_tem_conteudo(p) for p in pecas)
+    tem_peca_nc = any(p.rotulo in rotulos_nc and _peca_tem_conteudo(p) for p in pecas)
     tem_peca_cert = any(p.rotulo == "Certidões" and _peca_tem_conteudo(p) for p in pecas)
     tem_peca_ne = any(p.rotulo == "Notas de Empenho" and _peca_tem_conteudo(p) for p in pecas)
     tem_termo_abert = any(p.rotulo == "Termo de Abertura" and _peca_tem_conteudo(p) for p in pecas)
     reserva_req_aplicada = False
+    reserva_nc_aplicada = False
     reserva_cert_aplicada = False
     reserva_ne_aplicada = False
 
@@ -701,6 +706,13 @@ def montar_processo_completo(
         reserva_req_aplicada = True
         _registrar_no_indice(rot_req, reserva_req_qtd)
 
+    def _aplicar_reserva_nc() -> None:
+        nonlocal reserva_nc_aplicada
+        if reserva_nc_aplicada or tem_peca_nc or reserva_nc_qtd <= 0:
+            return
+        reserva_nc_aplicada = True
+        _registrar_no_indice("Nota de crédito", reserva_nc_qtd)
+
     def _aplicar_reserva_cert() -> None:
         nonlocal reserva_cert_aplicada
         if reserva_cert_aplicada or tem_peca_cert or reserva_cert_qtd <= 0:
@@ -721,6 +733,8 @@ def montar_processo_completo(
     for peca in pecas:
         if not _peca_tem_conteudo(peca):
             continue
+        if peca.rotulo != "Termo de Abertura" and peca.rotulo not in rotulos_req:
+            _aplicar_reserva_nc()
         if peca.rotulo == "Notas de Empenho":
             _aplicar_reserva_cert()
         if peca.rotulo == "Termo de Encerramento":
@@ -748,6 +762,7 @@ def montar_processo_completo(
         if peca.rotulo == "Termo de Abertura":
             _aplicar_reserva_req()
 
+    _aplicar_reserva_nc()
     _aplicar_reserva_cert()
     _aplicar_reserva_ne()
 

@@ -686,3 +686,30 @@ def test_montador_reforco_e_anulacao_com_reservas_requisicao_e_certidoes():
         {"ordem": 3, "documento": "Notas de Empenho", "paginas": "03–04"},
         {"ordem": 4, "documento": "Termo de Encerramento", "paginas": "05"},
     ]
+
+    # Processo com reserva de Requisição (2 fls) + múltiplas NCs físicas (3 fls) + Certidões físicas (4 fls)
+    res_nc_res = mp.montar_processo_completo(
+        capa_bytes=capa,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", ab_raw),
+            mp.PecaMontagem("Notas de Empenho", ne_raw),
+            mp.PecaMontagem("Termo de Encerramento", enc_raw),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+        numerar_carimbo=True,
+        reservar_folhas_requisicao=2,
+        reservar_folhas_nc=3,
+        reservar_folhas_certidoes=4,
+        brasao_path=None,
+    )
+    assert res_nc_res["total_folhas"] == 13
+    assert res_nc_res["total_paginas"] == 6
+    assert res_nc_res["indice"] == [
+        {"ordem": 1, "documento": "Termo de Abertura", "paginas": "01"},
+        {"ordem": 2, "documento": "Requisição", "paginas": "02–03"},
+        {"ordem": 3, "documento": "Nota de crédito", "paginas": "04–06"},
+        {"ordem": 4, "documento": "Certidões", "paginas": "07–10"},
+        {"ordem": 5, "documento": "Notas de Empenho", "paginas": "11–12"},
+        {"ordem": 6, "documento": "Termo de Encerramento", "paginas": "13"},
+    ]

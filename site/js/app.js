@@ -90,6 +90,10 @@ const state = {
     reqModo: "sem_req", // sem_req | com_req
     reservarFolhasReq: 0,
     pularCarimboReq: false,
+    ncModo: "com_nc", // com_nc | sem_nc
+    reservarFolhasNc: 0,
+    pularCarimboNc: false,
+    extraNcChaves: [],
     certModo: "com_cert", // com_cert | sem_cert
     reservarFolhasCert: 0,
     neModo: "com_ne", // com_ne | sem_ne
@@ -1957,6 +1961,10 @@ function saveProcessDraftSession() {
         reqModo: state.proc.reqModo,
         reservarFolhasReq: state.proc.reservarFolhasReq,
         pularCarimboReq: state.proc.pularCarimboReq,
+        ncModo: state.proc.ncModo,
+        reservarFolhasNc: state.proc.reservarFolhasNc,
+        pularCarimboNc: state.proc.pularCarimboNc,
+        extraNcChaves: state.proc.extraNcChaves,
         certModo: state.proc.certModo,
         reservarFolhasCert: state.proc.reservarFolhasCert,
         neModo: state.proc.neModo,
@@ -2121,9 +2129,16 @@ function setTipoProcesso(tipo, { fromInit = false } = {}) {
     state.proc.reqModo = temReqCompat ? "com_req" : "sem_req";
 
     if (norm === "anulacao") {
+      state.proc.ncModo = "sem_nc";
+      state.proc.reservarFolhasNc = 0;
       state.proc.certModo = "sem_cert";
       state.proc.reservarFolhasCert = 0;
     } else {
+      const temNcs =
+        nes.some((n) => n.nc_vinculada && (state.index?.ncByChave.get(n.nc_vinculada) || []).some((nc) => (nc.documentos || []).some((d) => d.tipo === "nc_oficial"))) ||
+        (state.proc.extraNcChaves || []).length > 0 ||
+        state.proc.pecas.some((p) => p.origem === "local" && p.key === "nc");
+      state.proc.ncModo = temNcs ? "com_nc" : "sem_nc";
       const temCerts = nes.some((n) => (n.certidoes || []).length > 0);
       state.proc.certModo = temCerts ? "com_cert" : "sem_cert";
     }
@@ -2133,6 +2148,7 @@ function setTipoProcesso(tipo, { fromInit = false } = {}) {
     renderProcessNesAndInputs();
     renderProcessPieces();
     renderProcessRequisitionUI();
+    renderProcessNcUI();
     renderProcessCertidoesUI();
     renderProcessNeUI();
     renderProcessAlerts();
@@ -2194,6 +2210,139 @@ function setReqModo(modo) {
   renderProcessRequisitionUI();
   renderProcessAlerts();
   saveProcessDraftSession();
+}
+
+function renderProcessNcUI() {
+  const box = $("proc-nc-mode-box");
+  const isAnulacao = state.proc.tipoProcesso === "anulacao";
+  if (box) {
+    box.classList.toggle("hidden", isAnulacao);
+  }
+  if (isAnulacao) return;
+
+  const ncDisponiveis = (state.proc.pecas || []).filter((p) => p.key === "nc");
+  const ncAtivas = ncDisponiveis.filter((p) => p.include || p.countOnly);
+  const isComNc = state.proc.ncModo === "com_nc";
+  const b1 = $("btn-nc-case-1");
+  const b2 = $("btn-nc-case-2");
+  if (b1) {
+    b1.classList.toggle("is-active", !isComNc);
+    b1.setAttribute("aria-pressed", !isComNc ? "true" : "false");
+  }
+  if (b2) {
+    b2.classList.toggle("is-active", isComNc);
+    b2.setAttribute("aria-pressed", isComNc ? "true" : "false");
+  }
+  $("proc-nc-case-1-box")?.classList.toggle("hidden", isComNc);
+  $("proc-nc-case-2-box")?.classList.toggle("hidden", !isComNc);
+
+  const inpRes = $("proc-nc-reservar-folhas");
+  if (inpRes) inpRes.value = String(state.proc.reservarFolhasNc || 0);
+  const chkSkip = $("chk-proc-skip-stamp-nc");
+  if (chkSkip) chkSkip.checked = Boolean(state.proc.pularCarimboNc);
+
+  const btnCount = $("btn-nc-count-acervo");
+  if (btnCount) {
+    btnCount.classList.toggle("hidden", ncDisponiveis.length === 0);
+  }
+
+  const stEl = $("proc-nc-upload-status");
+  if (stEl) {
+    if (ncAtivas.length) {
+      const nomes = ncAtivas
+        .map((p) => p.ncChave || p.doc?.nome_arquivo || p.nomeArquivo || "NC")
+        .join(", ");
+      stEl.textContent = `Incluída(s) (${ncAtivas.length}): ${nomes}`;
+    } else if (ncDisponiveis.length) {
+      stEl.textContent = `${ncDisponiveis.length} PDF(s) de NC disponível(is) na lista — desmarcado(s).`;
+    } else {
+      stEl.textContent = "Nenhuma NC em PDF incluída ainda. Adicione do acervo acima, anexe o PDF ou reserve folhas.";
+    }
+  }
+
+  const dlNcs = $("dl-proc-ncs");
+  if (dlNcs && state.index?.creditos) {
+    const jaIncluidas = new Set(ncDisponiveis.map((p) => p.ncChave).filter(Boolean));
+    const seen = new Set();
+    const opts = [];
+    for (const nc of state.index.creditos) {
+      if (nc.sigilo_lgpd || !nc.chave || jaIncluidas.has(nc.chave) || seen.has(nc.chave)) continue;
+      if (!(nc.documentos || []).some((d) => d.tipo === "nc_oficial")) continue;
+      seen.add(nc.chave);
+      const piStr = (nc.pis || []).slice(0, 2).join("/");
+      opts.push(
+        `<option value="${escapeHtml(nc.chave)}">${escapeHtml(nc.chave)} · Emit. ${escapeHtml(nc.ug_emitente || "—")}${piStr ? ` · ${escapeHtml(piStr)}` : ""} (${escapeHtml(nc.data_emissao || "")})</option>`
+      );
+      if (opts.length >= 400) break;
+    }
+    dlNcs.innerHTML = opts.join("");
+  }
+}
+
+async function contarPaginasNcDisponiveis({ silent = false } = {}) {
+  const ncPecas = (state.proc.pecas || []).filter((p) => p.key === "nc");
+  if (!ncPecas.length) {
+    if (!silent) showToast("Nenhum PDF de Nota de Crédito disponível para contar.");
+    return 0;
+  }
+  try {
+    const { PDFDocument } = window.PDFLib;
+    let total = 0;
+    for (const p of ncPecas) {
+      const b = await fetchPecaBytes(p);
+      if (!b) continue;
+      const d = await PDFDocument.load(b, { ignoreEncryption: true });
+      total += d.getPageCount();
+    }
+    if (total > 0) {
+      state.proc.reservarFolhasNc = Math.min(50, total);
+      renderProcessNcUI();
+      renderProcessAlerts();
+      saveProcessDraftSession();
+      const hint = $("proc-nc-reserva-hint");
+      if (hint) {
+        hint.textContent = `Contagem detectada pelos PDFs de NC no acervo: ${state.proc.reservarFolhasNc} página(s). Ajuste manualmente caso haja mais NCs físicas.`;
+      }
+      if (!silent) {
+        showToast(`Contagem da NC atualizada: ${state.proc.reservarFolhasNc} folha(s) reservada(s) no Índice.`);
+      }
+    }
+    return total;
+  } catch (err) {
+    if (!silent) showToast(`Não foi possível contar os PDFs de NC: ${err?.message || err}`, 5000);
+    return 0;
+  }
+}
+
+function setNcModo(modo, { autoCount = true } = {}) {
+  state.proc.ncModo = modo === "sem_nc" ? "sem_nc" : "com_nc";
+  for (const p of state.proc.pecas) {
+    if (p.key === "nc") {
+      if (state.proc.ncModo === "sem_nc") {
+        p.include = false;
+        p.countOnly = false;
+      } else if (state.proc.stage === "etapa2") {
+        p.include = false;
+        p.countOnly = true;
+      } else {
+        p.include = true;
+        p.countOnly = false;
+      }
+    }
+  }
+  renderProcessPieces();
+  renderProcessNcUI();
+  renderProcessAlerts();
+  saveProcessDraftSession();
+
+  if (
+    autoCount &&
+    state.proc.ncModo === "sem_nc" &&
+    (state.proc.reservarFolhasNc || 0) === 0 &&
+    state.proc.pecas.some((p) => p.key === "nc")
+  ) {
+    contarPaginasNcDisponiveis({ silent: true });
+  }
 }
 
 function renderProcessCertidoesUI() {
@@ -2418,6 +2567,7 @@ function aplicarRegrasPecasPorEtapa() {
   const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
   const incluirNe = state.proc.neModo === "com_ne";
   const incluirReq = state.proc.reqModo === "com_req";
+  const incluirNc = tipo !== "anulacao" && state.proc.ncModo === "com_nc";
   const incluirCert = tipo !== "anulacao" && state.proc.certModo === "com_cert";
 
   for (const p of state.proc.pecas) {
@@ -2426,12 +2576,12 @@ function aplicarRegrasPecasPorEtapa() {
       p.countOnly = false;
       continue;
     }
-    if (p.key === "certidoes" && !incluirCert) {
+    if (p.key === "nc" && !incluirNc) {
       p.include = false;
       p.countOnly = false;
       continue;
     }
-    if (p.key === "nc" && tipo === "anulacao") {
+    if (p.key === "certidoes" && !incluirCert) {
       p.include = false;
       p.countOnly = false;
       continue;
@@ -2521,6 +2671,7 @@ function setProcessStage(stage) {
   renderStageSummary();
   renderProcessPieces();
   renderProcessRequisitionUI();
+  renderProcessNcUI();
   renderProcessCertidoesUI();
   renderProcessNeUI();
   renderProcessAlerts();
@@ -2554,6 +2705,17 @@ function inferirDadosDasNes(neList) {
   state.proc.reqModo = temReqAcervo ? "com_req" : "sem_req";
   state.proc.reservarFolhasReq = 0;
   state.proc.pularCarimboReq = false;
+  const temNcAcervo = neList.some(
+    (n) =>
+      n.nc_vinculada &&
+      (state.index?.ncByChave.get(n.nc_vinculada) || []).some((nc) =>
+        (nc.documentos || []).some((d) => d.tipo === "nc_oficial")
+      )
+  );
+  state.proc.ncModo = temNcAcervo ? "com_nc" : "sem_nc";
+  state.proc.reservarFolhasNc = 0;
+  state.proc.pularCarimboNc = false;
+  state.proc.extraNcChaves = [];
   const temCertAcervo = neList.some((n) => (n.certidoes || []).length > 0);
   state.proc.certModo = temCertAcervo ? "com_cert" : "sem_cert";
   state.proc.reservarFolhasCert = 0;
@@ -2590,6 +2752,18 @@ function inferirDadosDasNes(neList) {
         if (typeof draft.pularCarimboReq === "boolean") {
           state.proc.pularCarimboReq = draft.pularCarimboReq;
         }
+        if (draft.ncModo === "com_nc" || draft.ncModo === "sem_nc") {
+          state.proc.ncModo = draft.ncModo;
+        }
+        if (Number.isFinite(Number(draft.reservarFolhasNc))) {
+          state.proc.reservarFolhasNc = Math.max(0, Math.min(50, Number(draft.reservarFolhasNc)));
+        }
+        if (typeof draft.pularCarimboNc === "boolean") {
+          state.proc.pularCarimboNc = draft.pularCarimboNc;
+        }
+        if (Array.isArray(draft.extraNcChaves)) {
+          state.proc.extraNcChaves = draft.extraNcChaves.filter((c) => typeof c === "string" && c.trim());
+        }
         if (draft.certModo === "com_cert" || draft.certModo === "sem_cert") {
           state.proc.certModo = draft.certModo;
         }
@@ -2616,8 +2790,11 @@ function rebuildProcessPiecesPreservingLocal() {
   const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
   const localExtras = state.proc.pecas.filter((p) => p.origem === "local");
   const localReqs = localExtras.filter((p) => p.key === "requisicao");
+  const localNcs = localExtras.filter((p) => p.key === "nc");
   const localNes = localExtras.filter((p) => p.key === "ne_oficial");
-  const localOthers = localExtras.filter((p) => p.key !== "requisicao" && p.key !== "ne_oficial");
+  const localOthers = localExtras.filter(
+    (p) => p.key !== "requisicao" && p.key !== "nc" && p.key !== "ne_oficial"
+  );
 
   const pecas = [
     { uid: "gen_capa", key: "capa", rotulo: "Capa", origem: "gerado", include: true, countOnly: false, sub: "Capa oficial (sem nº de folha)" },
@@ -2653,28 +2830,39 @@ function rebuildProcessPiecesPreservingLocal() {
     pecas.push(lr);
   }
 
-  // Notas de Crédito vinculadas
+  // Notas de Crédito vinculadas às NEs + NCs adicionais escolhidas do acervo + NCs anexadas localmente
   const ncsAdicionadas = new Set();
-  for (const ne of nes) {
-    if (!ne.nc_vinculada || ncsAdicionadas.has(ne.nc_vinculada)) continue;
-    const ncMatches = state.index?.ncByChave.get(ne.nc_vinculada) || [];
+  const adicionarNcDoAcervo = (chaveNc, isExtra = false) => {
+    if (!chaveNc || ncsAdicionadas.has(chaveNc)) return;
+    const ncMatches = state.index?.ncByChave.get(chaveNc) || [];
     for (const nc of ncMatches) {
       const ncDoc = (nc.documentos || []).find((d) => d.tipo === "nc_oficial");
       if (ncDoc && !seenPaths.has(ncDoc.caminho_relativo)) {
         seenPaths.add(ncDoc.caminho_relativo);
-        ncsAdicionadas.add(ne.nc_vinculada);
+        ncsAdicionadas.add(chaveNc);
         pecas.push({
           uid: `acervo_${ncDoc.caminho_relativo}`,
           key: "nc",
           rotulo: "Nota de crédito",
           origem: "acervo",
+          ncChave: nc.chave,
+          extraNcChave: isExtra ? nc.chave : "",
           doc: ncDoc,
           include: tipo !== "anulacao",
           countOnly: false,
-          sub: `${nc.chave} · ${ncDoc.nome_arquivo}${tipo === "anulacao" ? " (opcional na anulação)" : ""}`,
+          sub: `${nc.chave} · ${ncDoc.nome_arquivo}${isExtra ? " (NC adicional)" : ""}${tipo === "anulacao" ? " (opcional na anulação)" : ""}`,
         });
       }
     }
+  };
+  for (const ne of nes) {
+    adicionarNcDoAcervo(ne.nc_vinculada, false);
+  }
+  for (const extraChave of state.proc.extraNcChaves || []) {
+    adicionarNcDoAcervo(extraChave, true);
+  }
+  for (const lnc of localNcs) {
+    pecas.push(lnc);
   }
 
   // Demais extras locais arrastados/anexados pelo operador (Despacho/BAR/BI)
@@ -2796,6 +2984,20 @@ function renderProcessAlerts() {
 
   const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
   if (tipo !== "anulacao") {
+    const ncReservadaQtd = state.proc.ncModo === "sem_nc" ? Number(state.proc.reservarFolhasNc) || 0 : 0;
+    const temNcIncluida = (state.proc.pecas || []).some(
+      (p) => p.key === "nc" && (p.include || p.countOnly)
+    );
+    if (state.proc.ncModo === "sem_nc" && ncReservadaQtd <= 0) {
+      avisos.push(
+        "Nota de Crédito configurada para reservar folhas com 0 páginas: informe quantas folhas de NC física entram no Índice (ou alterne para usar os PDFs do Acervo)."
+      );
+    } else if (state.proc.ncModo === "com_nc" && !temNcIncluida) {
+      avisos.push(
+        "Nenhuma Nota de Crédito em PDF incluída: adicione uma NC do acervo, anexe o PDF ou alterne para reservar folhas físicas na Seção 3."
+      );
+    }
+
     const certReservadaQtd = state.proc.certModo === "sem_cert" ? Number(state.proc.reservarFolhasCert) || 0 : 0;
     if (state.proc.certModo === "sem_cert") {
       if (certReservadaQtd <= 0 && nes.some((n) => n.favorecido_tipo === "CNPJ")) {
@@ -2984,7 +3186,7 @@ function renderProcessPieces() {
           }
           <button type="button" data-piece-up="${idx}" ${idx === 0 ? "disabled" : ""} title="Mover para cima">↑</button>
           <button type="button" data-piece-down="${idx}" ${idx === pecas.length - 1 ? "disabled" : ""} title="Mover para baixo">↓</button>
-          ${p.origem === "local" ? `<button type="button" data-piece-del="${idx}" title="Remover arquivo local">×</button>` : ""}
+          ${p.origem === "local" || p.extraNcChave ? `<button type="button" data-piece-del="${idx}" title="Remover da lista">×</button>` : ""}
         </div>
       </div>`;
     })
@@ -3053,6 +3255,7 @@ async function openProcessModal(neIds, triggerEl = null) {
   renderProcessNesAndInputs();
   renderProcessPieces();
   renderProcessRequisitionUI();
+  renderProcessNcUI();
   renderProcessCertidoesUI();
   renderProcessNeUI();
   renderProcessAlerts();
@@ -3277,6 +3480,32 @@ async function handleRequisicaoUpload(file, targetNeIds = []) {
   showToast(`Requisição anexada ao processo atual: ${file.name}`);
 }
 
+async function handleNcUpload(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  for (const file of list) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    state.proc.pecas.push({
+      uid: `local_nc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      key: "nc",
+      rotulo: "Nota de crédito",
+      origem: "local",
+      bytes,
+      nomeArquivo: file.name,
+      include: state.proc.stage !== "etapa2",
+      countOnly: state.proc.stage === "etapa2",
+      sub: `${file.name} (NC anexada na sessão)`,
+    });
+  }
+  state.proc.ncModo = "com_nc";
+  rebuildProcessPiecesPreservingLocal();
+  renderProcessPieces();
+  renderProcessNcUI();
+  renderProcessAlerts();
+  saveProcessDraftSession();
+  showToast(`${list.length} PDF(s) de Nota de Crédito anexado(s) ao processo.`);
+}
+
 async function handleNeUpload(files) {
   const list = Array.from(files || []);
   if (!list.length) return;
@@ -3401,6 +3630,60 @@ function wireProcessModalEvents() {
     await handleRequisicaoUpload(file, state.proc.neIds);
   });
 
+  $("btn-nc-case-1")?.addEventListener("click", () => setNcModo("sem_nc"));
+  $("btn-nc-case-2")?.addEventListener("click", () => setNcModo("com_nc"));
+
+  $("proc-nc-reservar-folhas")?.addEventListener("input", () => {
+    const val = Math.max(0, Math.min(50, Number($("proc-nc-reservar-folhas").value) || 0));
+    state.proc.reservarFolhasNc = val;
+    renderProcessAlerts();
+    saveProcessDraftSession();
+  });
+
+  $("btn-nc-count-acervo")?.addEventListener("click", async () => {
+    await contarPaginasNcDisponiveis({ silent: false });
+  });
+
+  $("chk-proc-skip-stamp-nc")?.addEventListener("change", (e) => {
+    state.proc.pularCarimboNc = Boolean(e.target.checked);
+    saveProcessDraftSession();
+  });
+
+  $("btn-proc-add-nc")?.addEventListener("click", () => {
+    const raw = ($("input-proc-add-nc")?.value || "").trim().toUpperCase();
+    if (!raw) return;
+    let matches = state.index?.ncByChave.get(raw) || [];
+    if (!matches.length) {
+      const found = (state.index?.creditos || []).find(
+        (nc) => !nc.sigilo_lgpd && (nc.chave?.toUpperCase() === raw || nc.id?.toUpperCase() === raw || String(nc.numero || "").toUpperCase() === raw)
+      );
+      if (found) matches = [found];
+    }
+    const valida = matches.find((nc) => !nc.sigilo_lgpd && (nc.documentos || []).some((d) => d.tipo === "nc_oficial"));
+    if (!valida) {
+      showToast("NC não encontrada no acervo ou sem PDF disponível.");
+      return;
+    }
+    if (!state.proc.extraNcChaves.includes(valida.chave)) {
+      state.proc.extraNcChaves.push(valida.chave);
+    }
+    state.proc.ncModo = "com_nc";
+    rebuildProcessPiecesPreservingLocal();
+    renderProcessPieces();
+    renderProcessNcUI();
+    renderProcessAlerts();
+    saveProcessDraftSession();
+    $("input-proc-add-nc").value = "";
+    showToast(`Nota de Crédito ${valida.chave} adicionada ao processo!`);
+  });
+
+  $("input-proc-upload-nc")?.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    await handleNcUpload(files);
+  });
+
   $("btn-cert-case-1")?.addEventListener("click", () => setCertModo("sem_cert"));
   $("btn-cert-case-2")?.addEventListener("click", () => setCertModo("com_cert"));
 
@@ -3478,6 +3761,7 @@ function wireProcessModalEvents() {
     rebuildProcessPiecesPreservingLocal();
     renderProcessNesAndInputs();
     renderProcessPieces();
+    renderProcessNcUI();
     renderProcessCertidoesUI();
     renderProcessNeUI();
     renderProcessAlerts();
@@ -3493,6 +3777,7 @@ function wireProcessModalEvents() {
     rebuildProcessPiecesPreservingLocal();
     renderProcessNesAndInputs();
     renderProcessPieces();
+    renderProcessNcUI();
     renderProcessCertidoesUI();
     renderProcessNeUI();
     renderProcessAlerts();
@@ -3518,6 +3803,8 @@ function wireProcessModalEvents() {
       rebuildProcessPiecesPreservingLocal();
       renderProcessNesAndInputs();
       renderProcessPieces();
+      renderProcessNcUI();
+      renderProcessCertidoesUI();
       renderProcessNeUI();
       renderProcessAlerts();
       saveProcessDraftSession();
@@ -3594,6 +3881,11 @@ function wireProcessModalEvents() {
         state.proc.reqModo = anyReqAtiva ? "com_req" : "sem_req";
         renderProcessRequisitionUI();
       }
+      if (p.key === "nc" && state.proc.tipoProcesso !== "anulacao") {
+        const anyNcAtiva = state.proc.pecas.some((x) => x.key === "nc" && (x.include || x.countOnly));
+        state.proc.ncModo = anyNcAtiva ? "com_nc" : "sem_nc";
+        renderProcessNcUI();
+      }
       if (p.key === "certidoes" && state.proc.tipoProcesso !== "anulacao") {
         const anyCertAtiva = state.proc.pecas.some((x) => x.key === "certidoes" && (x.include || x.countOnly));
         state.proc.certModo = anyCertAtiva ? "com_cert" : "sem_cert";
@@ -3641,12 +3933,18 @@ function wireProcessModalEvents() {
     const del = e.target.closest("[data-piece-del]");
     if (del) {
       const idx = Number(del.dataset.pieceDel);
+      const rem = state.proc.pecas[idx];
+      if (rem?.extraNcChave) {
+        state.proc.extraNcChaves = (state.proc.extraNcChaves || []).filter((c) => c !== rem.extraNcChave);
+      }
       state.proc.pecas.splice(idx, 1);
       renderProcessPieces();
       renderProcessRequisitionUI();
+      renderProcessNcUI();
       renderProcessCertidoesUI();
       renderProcessNeUI();
       renderProcessAlerts();
+      saveProcessDraftSession();
     }
   });
 
@@ -3827,6 +4125,10 @@ function wireProcessModalEvents() {
         incluirIndice: true,
         aplicarCarimbo: false,
         reservarFolhasRequisicao: state.proc.reqModo === "sem_req" ? state.proc.reservarFolhasReq : 0,
+        reservarFolhasNc:
+          state.proc.tipoProcesso !== "anulacao" && state.proc.ncModo === "sem_nc"
+            ? state.proc.reservarFolhasNc
+            : 0,
         reservarFolhasCertidoes:
           state.proc.tipoProcesso !== "anulacao" && state.proc.certModo === "sem_cert"
             ? state.proc.reservarFolhasCert
@@ -3933,6 +4235,7 @@ function wireProcessModalEvents() {
           if (b) {
             const pularCarimbo =
               (p.key === "requisicao" && Boolean(state.proc.pularCarimboReq)) ||
+              (p.key === "nc" && Boolean(state.proc.pularCarimboNc)) ||
               (p.key === "ne_oficial" && Boolean(state.proc.pularCarimboNe));
             pecasResolvidas.push({
               rotulo: p.rotulo,
@@ -3951,6 +4254,10 @@ function wireProcessModalEvents() {
         numerarCarimbo: state.proc.carimboNumerar,
         rubricaImg: await getRubricaForStamp(),
         reservarFolhasRequisicao: state.proc.reqModo === "sem_req" ? state.proc.reservarFolhasReq : 0,
+        reservarFolhasNc:
+          state.proc.tipoProcesso !== "anulacao" && state.proc.ncModo === "sem_nc"
+            ? state.proc.reservarFolhasNc
+            : 0,
         reservarFolhasCertidoes:
           state.proc.tipoProcesso !== "anulacao" && state.proc.certModo === "sem_cert"
             ? state.proc.reservarFolhasCert

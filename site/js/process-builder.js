@@ -746,6 +746,7 @@ export async function montarProcessoPdf({
   numerarCarimbo = true,
   rubricaImg = null,
   reservarFolhasRequisicao = 0,
+  reservarFolhasNc = 0,
   reservarFolhasCertidoes = 0,
   reservarFolhasNe = 0,
   rotuloRequisicao = "Requisição",
@@ -770,15 +771,19 @@ export async function montarProcessoPdf({
 
   const rotReq = String(rotuloRequisicao || "Requisição").trim() || "Requisição";
   const rotulosReq = new Set(["Requisição", "Requisição de Reforço", "Requisição de Anulação", rotReq]);
+  const rotulosNc = new Set(["Nota de crédito", "Notas de crédito"]);
 
   const reservaReqQtd = Math.max(0, Math.min(50, Number(reservarFolhasRequisicao) || 0));
+  const reservaNcQtd = Math.max(0, Math.min(50, Number(reservarFolhasNc) || 0));
   const reservaCertQtd = Math.max(0, Math.min(50, Number(reservarFolhasCertidoes) || 0));
   const reservaNeQtd = Math.max(0, Math.min(50, Number(reservarFolhasNe) || 0));
   const temPecaRequisicao = pecas.some((p) => pecaTemConteudo(p) && rotulosReq.has(p.rotulo));
+  const temPecaNc = pecas.some((p) => pecaTemConteudo(p) && rotulosNc.has(p.rotulo));
   const temPecaCertidoes = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Certidões");
   const temPecaNe = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Notas de Empenho");
   const temTermoAbertura = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Termo de Abertura");
   let reservaReqAplicada = false;
+  let reservaNcAplicada = false;
   let reservaCertAplicada = false;
   let reservaNeAplicada = false;
 
@@ -810,6 +815,12 @@ export async function montarProcessoPdf({
     registrarNoIndice(rotReq, reservaReqQtd);
   };
 
+  const aplicarReservaNc = () => {
+    if (reservaNcAplicada || temPecaNc || reservaNcQtd <= 0) return;
+    reservaNcAplicada = true;
+    registrarNoIndice("Nota de crédito", reservaNcQtd);
+  };
+
   const aplicarReservaCertidoes = () => {
     if (reservaCertAplicada || temPecaCertidoes || reservaCertQtd <= 0) return;
     reservaCertAplicada = true;
@@ -830,6 +841,9 @@ export async function montarProcessoPdf({
     const p = pecas[i];
     if (!pecaTemConteudo(p)) continue;
 
+    if (p.rotulo !== "Termo de Abertura" && !rotulosReq.has(p.rotulo)) {
+      aplicarReservaNc();
+    }
     if (p.rotulo === "Notas de Empenho") {
       aplicarReservaCertidoes();
     }
@@ -869,6 +883,7 @@ export async function montarProcessoPdf({
     }
   }
 
+  aplicarReservaNc();
   aplicarReservaCertidoes();
   aplicarReservaNe();
 
