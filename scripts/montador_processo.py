@@ -648,7 +648,9 @@ def montar_processo_completo(
     numerar_carimbo: bool = True,
     aplicar_rubrica: bool = True,
     reservar_folhas_requisicao: int = 0,
+    reservar_folhas_certidoes: int = 0,
     reservar_folhas_ne: int = 0,
+    rotulo_requisicao: str = "Requisição",
     rubrica_path: Path | None = None,
     brasao_path: Path | None = None,
 ) -> dict:
@@ -664,12 +666,18 @@ def montar_processo_completo(
     ordem = 0
     paginas_carimbar: list[tuple[int, int]] = []  # (idx_pagina_out, numero_folha)
 
+    rot_req = (rotulo_requisicao or "Requisição").strip() or "Requisição"
+    rotulos_req = {"Requisição", "Requisição de Reforço", "Requisição de Anulação", rot_req}
+
     reserva_req_qtd = max(0, min(50, int(reservar_folhas_requisicao or 0)))
+    reserva_cert_qtd = max(0, min(50, int(reservar_folhas_certidoes or 0)))
     reserva_ne_qtd = max(0, min(50, int(reservar_folhas_ne or 0)))
-    tem_peca_req = any(p.rotulo == "Requisição" and _peca_tem_conteudo(p) for p in pecas)
+    tem_peca_req = any(p.rotulo in rotulos_req and _peca_tem_conteudo(p) for p in pecas)
+    tem_peca_cert = any(p.rotulo == "Certidões" and _peca_tem_conteudo(p) for p in pecas)
     tem_peca_ne = any(p.rotulo == "Notas de Empenho" and _peca_tem_conteudo(p) for p in pecas)
     tem_termo_abert = any(p.rotulo == "Termo de Abertura" and _peca_tem_conteudo(p) for p in pecas)
     reserva_req_aplicada = False
+    reserva_cert_aplicada = False
     reserva_ne_aplicada = False
 
     def _registrar_no_indice(rotulo: str, qtd: int) -> None:
@@ -691,7 +699,14 @@ def montar_processo_completo(
         if reserva_req_aplicada or tem_peca_req or reserva_req_qtd <= 0:
             return
         reserva_req_aplicada = True
-        _registrar_no_indice("Requisição", reserva_req_qtd)
+        _registrar_no_indice(rot_req, reserva_req_qtd)
+
+    def _aplicar_reserva_cert() -> None:
+        nonlocal reserva_cert_aplicada
+        if reserva_cert_aplicada or tem_peca_cert or reserva_cert_qtd <= 0:
+            return
+        reserva_cert_aplicada = True
+        _registrar_no_indice("Certidões", reserva_cert_qtd)
 
     def _aplicar_reserva_ne() -> None:
         nonlocal reserva_ne_aplicada
@@ -706,7 +721,10 @@ def montar_processo_completo(
     for peca in pecas:
         if not _peca_tem_conteudo(peca):
             continue
+        if peca.rotulo == "Notas de Empenho":
+            _aplicar_reserva_cert()
         if peca.rotulo == "Termo de Encerramento":
+            _aplicar_reserva_cert()
             _aplicar_reserva_ne()
         if peca.somente_contar:
             qtd = int(peca.qtd_paginas or 0)
@@ -730,6 +748,7 @@ def montar_processo_completo(
         if peca.rotulo == "Termo de Abertura":
             _aplicar_reserva_req()
 
+    _aplicar_reserva_cert()
     _aplicar_reserva_ne()
 
     if aplicar_carimbo and paginas_carimbar:

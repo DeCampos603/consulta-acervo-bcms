@@ -168,6 +168,7 @@ export function validarCronologiaDatas({
   dataAssinaturaOdIso,
   exigirAbertura = true,
   exigirEncerramento = false,
+  ignorarComparacaoEmissao = false,
 }) {
   const erros = [];
   const avisos = [];
@@ -180,14 +181,14 @@ export function validarCronologiaDatas({
   }
 
   const emissoesValidas = (datasEmissaoIso || []).filter(Boolean).sort();
-  if (dataRequisicaoIso && emissoesValidas.length) {
+  if (!ignorarComparacaoEmissao && dataRequisicaoIso && emissoesValidas.length) {
     if (dataRequisicaoIso > emissoesValidas[0]) {
       avisos.push(
         `Data da Requisição (${dataRequisicaoIso}) é posterior à emissão da NE (${emissoesValidas[0]}). Confira as datas.`
       );
     }
   }
-  if (dataAssinaturaOdIso && emissoesValidas.length) {
+  if (!ignorarComparacaoEmissao && dataAssinaturaOdIso && emissoesValidas.length) {
     const ultimaEmissao = emissoesValidas[emissoesValidas.length - 1];
     if (dataAssinaturaOdIso < ultimaEmissao) {
       avisos.push(
@@ -745,7 +746,9 @@ export async function montarProcessoPdf({
   numerarCarimbo = true,
   rubricaImg = null,
   reservarFolhasRequisicao = 0,
+  reservarFolhasCertidoes = 0,
   reservarFolhasNe = 0,
+  rotuloRequisicao = "Requisição",
   brasaoBytes = null,
   onProgress = () => {},
 }) {
@@ -765,12 +768,18 @@ export async function montarProcessoPdf({
   const paginasCarimbar = []; // { pageIndex, folhaNum }
   let folhaAtual = 0;
 
+  const rotReq = String(rotuloRequisicao || "Requisição").trim() || "Requisição";
+  const rotulosReq = new Set(["Requisição", "Requisição de Reforço", "Requisição de Anulação", rotReq]);
+
   const reservaReqQtd = Math.max(0, Math.min(50, Number(reservarFolhasRequisicao) || 0));
+  const reservaCertQtd = Math.max(0, Math.min(50, Number(reservarFolhasCertidoes) || 0));
   const reservaNeQtd = Math.max(0, Math.min(50, Number(reservarFolhasNe) || 0));
-  const temPecaRequisicao = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Requisição");
+  const temPecaRequisicao = pecas.some((p) => pecaTemConteudo(p) && rotulosReq.has(p.rotulo));
+  const temPecaCertidoes = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Certidões");
   const temPecaNe = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Notas de Empenho");
   const temTermoAbertura = pecas.some((p) => pecaTemConteudo(p) && p.rotulo === "Termo de Abertura");
   let reservaReqAplicada = false;
+  let reservaCertAplicada = false;
   let reservaNeAplicada = false;
 
   const registrarNoIndice = (rotulo, qtd) => {
@@ -798,7 +807,13 @@ export async function montarProcessoPdf({
   const aplicarReservaRequisicao = () => {
     if (reservaReqAplicada || temPecaRequisicao || reservaReqQtd <= 0) return;
     reservaReqAplicada = true;
-    registrarNoIndice("Requisição", reservaReqQtd);
+    registrarNoIndice(rotReq, reservaReqQtd);
+  };
+
+  const aplicarReservaCertidoes = () => {
+    if (reservaCertAplicada || temPecaCertidoes || reservaCertQtd <= 0) return;
+    reservaCertAplicada = true;
+    registrarNoIndice("Certidões", reservaCertQtd);
   };
 
   const aplicarReservaNe = () => {
@@ -815,7 +830,11 @@ export async function montarProcessoPdf({
     const p = pecas[i];
     if (!pecaTemConteudo(p)) continue;
 
+    if (p.rotulo === "Notas de Empenho") {
+      aplicarReservaCertidoes();
+    }
     if (p.rotulo === "Termo de Encerramento") {
+      aplicarReservaCertidoes();
       aplicarReservaNe();
     }
 
@@ -850,6 +869,7 @@ export async function montarProcessoPdf({
     }
   }
 
+  aplicarReservaCertidoes();
   aplicarReservaNe();
 
   if (aplicarCarimbo && paginasCarimbar.length) {

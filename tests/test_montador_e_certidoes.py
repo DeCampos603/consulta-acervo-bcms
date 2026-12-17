@@ -626,3 +626,63 @@ def test_carimbo_com_rubrica_automatica_e_endpoint_local(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_montador_reforco_e_anulacao_com_reservas_requisicao_e_certidoes():
+    capa = mp.gerar_capa_pdf("160329", [330], "REFORÇO DE EMPENHO - MANUTENÇÃO", codigo_capa="REFORÇO - NE 330 (160329)")
+    ab_raw = mp.gerar_termo_abertura_pdf("2026-11-10", brasao_path=None, aplicar_carimbo=False)
+    nc_raw = _pdf_simples("NC REFORCO", paginas=1)
+    ne_raw = _pdf_simples("NE COM REFORCO", paginas=2)
+    enc_raw = mp.gerar_termo_encerramento_pdf("2026-11-12", brasao_path=None, aplicar_carimbo=False)
+
+    # Reforço: Requisição física (2 fls) + Certidões já impressas (4 fls) reservadas no Índice
+    res_ref = mp.montar_processo_completo(
+        capa_bytes=capa,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", ab_raw),
+            mp.PecaMontagem("Nota de crédito", nc_raw),
+            mp.PecaMontagem("Notas de Empenho", ne_raw),
+            mp.PecaMontagem("Termo de Encerramento", enc_raw),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+        numerar_carimbo=True,
+        reservar_folhas_requisicao=2,
+        reservar_folhas_certidoes=4,
+        rotulo_requisicao="Requisição de Reforço",
+        brasao_path=None,
+    )
+    assert res_ref["total_folhas"] == 11
+    assert res_ref["total_paginas"] == 7  # Capa + Índice + TA + NC + NE(2) + TE
+    assert res_ref["indice"] == [
+        {"ordem": 1, "documento": "Termo de Abertura", "paginas": "01"},
+        {"ordem": 2, "documento": "Requisição de Reforço", "paginas": "02–03"},
+        {"ordem": 3, "documento": "Nota de crédito", "paginas": "04"},
+        {"ordem": 4, "documento": "Certidões", "paginas": "05–08"},
+        {"ordem": 5, "documento": "Notas de Empenho", "paginas": "09–10"},
+        {"ordem": 6, "documento": "Termo de Encerramento", "paginas": "11"},
+    ]
+
+    # Anulação: sem Certidões, com Requisição física (1 fl) + NE reservada (2 fls)
+    res_anu = mp.montar_processo_completo(
+        capa_bytes=None,
+        pecas=[
+            mp.PecaMontagem("Termo de Abertura", ab_raw),
+            mp.PecaMontagem("Termo de Encerramento", enc_raw),
+        ],
+        incluir_indice=True,
+        aplicar_carimbo=True,
+        numerar_carimbo=True,
+        reservar_folhas_requisicao=1,
+        reservar_folhas_certidoes=0,
+        reservar_folhas_ne=2,
+        rotulo_requisicao="Requisição de Anulação",
+        brasao_path=None,
+    )
+    assert res_anu["total_folhas"] == 5
+    assert res_anu["indice"] == [
+        {"ordem": 1, "documento": "Termo de Abertura", "paginas": "01"},
+        {"ordem": 2, "documento": "Requisição de Anulação", "paginas": "02"},
+        {"ordem": 3, "documento": "Notas de Empenho", "paginas": "03–04"},
+        {"ordem": 4, "documento": "Termo de Encerramento", "paginas": "05"},
+    ]

@@ -82,6 +82,7 @@ const state = {
   brasaoBytes: null,
   rubricaImg: null,
   proc: {
+    tipoProcesso: "principal", // principal | reforco | anulacao
     stage: "etapa1", // etapa1 | etapa2 | completo
     carimboAtivo: true,
     carimboNumerar: true,
@@ -89,6 +90,8 @@ const state = {
     reqModo: "sem_req", // sem_req | com_req
     reservarFolhasReq: 0,
     pularCarimboReq: false,
+    certModo: "com_cert", // com_cert | sem_cert
+    reservarFolhasCert: 0,
     neModo: "com_ne", // com_ne | sem_ne
     reservarFolhasNe: 0,
     pularCarimboNe: false,
@@ -1943,6 +1946,7 @@ function saveProcessDraftSession() {
       STORAGE_KEYS.procDraftSession,
       JSON.stringify({
         neIds: state.proc.neIds,
+        tipoProcesso: state.proc.tipoProcesso,
         stage: state.proc.stage,
         capaCodigo: state.proc.capaCodigo,
         capaCodigoEditadoManual: state.proc.capaCodigoEditadoManual,
@@ -1953,6 +1957,8 @@ function saveProcessDraftSession() {
         reqModo: state.proc.reqModo,
         reservarFolhasReq: state.proc.reservarFolhasReq,
         pularCarimboReq: state.proc.pularCarimboReq,
+        certModo: state.proc.certModo,
+        reservarFolhasCert: state.proc.reservarFolhasCert,
         neModo: state.proc.neModo,
         reservarFolhasNe: state.proc.reservarFolhasNe,
         pularCarimboNe: state.proc.pularCarimboNe,
@@ -2013,6 +2019,127 @@ function setCarimboRubrica(ativa) {
   } catch {}
 }
 
+function normalizarTipoProcesso(tipo) {
+  return tipo === "reforco" || tipo === "anulacao" ? tipo : "principal";
+}
+
+function rotuloRequisicaoPorTipo(tipo) {
+  if (tipo === "reforco") return "Requisição de Reforço";
+  if (tipo === "anulacao") return "Requisição de Anulação";
+  return "Requisição";
+}
+
+function tipoDiexPorTipoProcesso(tipo) {
+  if (tipo === "reforco") return "REFORCO";
+  if (tipo === "anulacao") return "ANULACAO";
+  return "REQUISICAO";
+}
+
+function docRequisicaoCorrespondeTipo(doc, tipo) {
+  const txt = `${doc?.caminho_relativo || ""} ${doc?.nome_arquivo || ""} ${doc?.rotulo || ""}`.toUpperCase();
+  const isRef = txt.includes("/REFORCOS/") || /\bREFOR[CÇ]O\b/.test(txt);
+  const isAnu = txt.includes("/ANULACOES/") || /\bANULA[CÇ][AÃ]O\b/.test(txt);
+  if (tipo === "reforco") return isRef;
+  if (tipo === "anulacao") return isAnu;
+  return !isRef && !isAnu;
+}
+
+function formatarCodigoCapaComTipo(ug, numeros, tipo, compactar = false) {
+  const base = compactar ? compactarFaixasNe(ug, numeros) : formatarCodigoCapa(ug, numeros);
+  if (tipo === "reforco") return `REFORÇO - ${base}`;
+  if (tipo === "anulacao") return `ANULAÇÃO - ${base}`;
+  return base;
+}
+
+function formatarObjetoComTipo(objTexto, tipo) {
+  const limpo = String(objTexto || "")
+    .replace(/^(REFOR[CÇ]O|ANULA[CÇ][AÃ]O)\s+DE\s+EMPENHO\s*[-–:]\s*/i, "")
+    .trim();
+  if (!limpo) return "";
+  if (tipo === "reforco") return `REFORÇO DE EMPENHO - ${limpo}`;
+  if (tipo === "anulacao") return `ANULAÇÃO DE EMPENHO - ${limpo}`;
+  return limpo;
+}
+
+function renderProcessTypeUI() {
+  const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
+  const mapBtn = [
+    ["btn-proc-type-principal", "principal"],
+    ["btn-proc-type-reforco", "reforco"],
+    ["btn-proc-type-anulacao", "anulacao"],
+  ];
+  for (const [id, key] of mapBtn) {
+    const btn = $(id);
+    if (!btn) continue;
+    const active = tipo === key;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  const hint = $("proc-type-hint");
+  if (hint) {
+    if (tipo === "reforco") {
+      hint.textContent =
+        "Processo de Reforço: Capa, Índice, Termo de Abertura, Requisição de Reforço, NC, Certidões, NE (com reforço no histórico) e Termo de Encerramento. Confira as datas da requisição de reforço e da assinatura do OD.";
+    } else if (tipo === "anulacao") {
+      hint.textContent =
+        "Processo de Anulação: dispensadas as Certidões — Capa, Índice, Termo de Abertura, Requisição de Anulação, NE (com anulação no histórico) e Termo de Encerramento. Confira as datas da requisição de anulação e da assinatura do OD.";
+    } else {
+      hint.textContent =
+        "Processo principal de empenho: Capa, Índice, Termo de Abertura, Requisição, NC, Certidões, NE e Termo de Encerramento.";
+    }
+  }
+  const btnCertAvulso = $("btn-gen-certidoes");
+  if (btnCertAvulso) {
+    btnCertAvulso.classList.toggle("hidden", tipo === "anulacao");
+  }
+  const btnDiex = $("btn-open-diex-modal");
+  if (btnDiex) {
+    btnDiex.textContent =
+      tipo === "reforco"
+        ? "Gerar DIEx de Reforço"
+        : tipo === "anulacao"
+        ? "Gerar DIEx de Anulação"
+        : "Gerar DIEx (Requisição Inicial)";
+  }
+}
+
+function setTipoProcesso(tipo, { fromInit = false } = {}) {
+  const norm = normalizarTipoProcesso(tipo);
+  const mudou = state.proc.tipoProcesso !== norm;
+  state.proc.tipoProcesso = norm;
+  renderProcessTypeUI();
+
+  if (!fromInit && mudou) {
+    state.proc.capaCodigoEditadoManual = false;
+    state.proc.objeto = formatarObjetoComTipo(state.proc.objeto, norm);
+
+    const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
+    const temReqCompat =
+      nes.some((n) =>
+        (n.documentos || []).some((d) => d.tipo === "requisicao" && docRequisicaoCorrespondeTipo(d, norm))
+      ) || state.proc.pecas.some((p) => p.origem === "local" && p.key === "requisicao");
+    state.proc.reqModo = temReqCompat ? "com_req" : "sem_req";
+
+    if (norm === "anulacao") {
+      state.proc.certModo = "sem_cert";
+      state.proc.reservarFolhasCert = 0;
+    } else {
+      const temCerts = nes.some((n) => (n.certidoes || []).length > 0);
+      state.proc.certModo = temCerts ? "com_cert" : "sem_cert";
+    }
+
+    rebuildProcessPiecesPreservingLocal();
+    renderStageSummary();
+    renderProcessNesAndInputs();
+    renderProcessPieces();
+    renderProcessRequisitionUI();
+    renderProcessCertidoesUI();
+    renderProcessNeUI();
+    renderProcessAlerts();
+    saveProcessDraftSession();
+  }
+}
+
 function renderProcessRequisitionUI() {
   const reqPecas = (state.proc.pecas || []).filter(
     (p) => p.key === "requisicao" && (p.include || p.countOnly)
@@ -2042,22 +2169,150 @@ function renderProcessRequisitionUI() {
       const nomes = reqPecas.map((p) => p.doc?.nome_arquivo || p.nomeArquivo || "Requisição").join(", ");
       stEl.textContent = `Anexada (${reqPecas.length}): ${nomes}`;
     } else {
-      stEl.textContent = "Nenhuma requisição escaneada anexada ainda.";
+      stEl.textContent = "Nenhuma requisição em PDF anexada ainda.";
     }
   }
 }
 
 function setReqModo(modo) {
   state.proc.reqModo = modo === "com_req" ? "com_req" : "sem_req";
+  for (const p of state.proc.pecas) {
+    if (p.key === "requisicao") {
+      if (state.proc.reqModo === "sem_req") {
+        p.include = false;
+        p.countOnly = false;
+      } else if (state.proc.stage === "etapa2") {
+        p.include = false;
+        p.countOnly = true;
+      } else {
+        p.include = true;
+        p.countOnly = false;
+      }
+    }
+  }
+  renderProcessPieces();
   renderProcessRequisitionUI();
   renderProcessAlerts();
   saveProcessDraftSession();
+}
+
+function renderProcessCertidoesUI() {
+  const box = $("proc-cert-mode-box");
+  const isAnulacao = state.proc.tipoProcesso === "anulacao";
+  if (box) {
+    box.classList.toggle("hidden", isAnulacao);
+  }
+  if (isAnulacao) return;
+
+  const certDisponiveis = (state.proc.pecas || []).filter((p) => p.key === "certidoes");
+  const isComCert = state.proc.certModo === "com_cert";
+  const b1 = $("btn-cert-case-1");
+  const b2 = $("btn-cert-case-2");
+  if (b1) {
+    b1.classList.toggle("is-active", !isComCert);
+    b1.setAttribute("aria-pressed", !isComCert ? "true" : "false");
+  }
+  if (b2) {
+    b2.classList.toggle("is-active", isComCert);
+    b2.setAttribute("aria-pressed", isComCert ? "true" : "false");
+  }
+  $("proc-cert-case-1-box")?.classList.toggle("hidden", isComCert);
+  $("proc-cert-case-2-box")?.classList.toggle("hidden", !isComCert);
+
+  const inpRes = $("proc-cert-reservar-folhas");
+  if (inpRes) inpRes.value = String(state.proc.reservarFolhasCert || 0);
+
+  const btnCount = $("btn-cert-count-acervo");
+  if (btnCount) {
+    btnCount.classList.toggle("hidden", certDisponiveis.length === 0);
+  }
+}
+
+async function contarPaginasCertidoesDisponiveis({ silent = false } = {}) {
+  const certPecas = (state.proc.pecas || []).filter((p) => p.key === "certidoes");
+  if (!certPecas.length) {
+    if (!silent) showToast("Nenhum PDF de certidão disponível no acervo para contar.");
+    return 0;
+  }
+  try {
+    const { PDFDocument } = window.PDFLib;
+    let total = 0;
+    for (const p of certPecas) {
+      const b = await fetchPecaBytes(p);
+      if (!b) continue;
+      const d = await PDFDocument.load(b, { ignoreEncryption: true });
+      total += d.getPageCount();
+    }
+    if (total > 0) {
+      state.proc.reservarFolhasCert = Math.min(50, total);
+      renderProcessCertidoesUI();
+      renderProcessAlerts();
+      saveProcessDraftSession();
+      const hint = $("proc-cert-reserva-hint");
+      if (hint) {
+        hint.textContent = `Contagem detectada pelos PDFs de certidões no acervo: ${state.proc.reservarFolhasCert} página(s). Ajuste manualmente se as certidões impressas tiverem outra quantidade.`;
+      }
+      if (!silent) {
+        showToast(`Contagem de certidões atualizada: ${state.proc.reservarFolhasCert} folha(s) reservada(s) no Índice.`);
+      }
+    }
+    return total;
+  } catch (err) {
+    if (!silent) showToast(`Não foi possível contar os PDFs das certidões: ${err?.message || err}`, 5000);
+    return 0;
+  }
+}
+
+function setCertModo(modo, { autoCount = true } = {}) {
+  state.proc.certModo = modo === "sem_cert" ? "sem_cert" : "com_cert";
+  for (const p of state.proc.pecas) {
+    if (p.key === "certidoes") {
+      if (state.proc.certModo === "sem_cert") {
+        p.include = false;
+        p.countOnly = false;
+      } else if (state.proc.stage === "etapa2") {
+        p.include = false;
+        p.countOnly = true;
+      } else {
+        p.include = true;
+        p.countOnly = false;
+      }
+    }
+  }
+  renderProcessPieces();
+  renderProcessCertidoesUI();
+  renderProcessAlerts();
+  saveProcessDraftSession();
+
+  if (
+    autoCount &&
+    state.proc.certModo === "sem_cert" &&
+    (state.proc.reservarFolhasCert || 0) === 0 &&
+    state.proc.pecas.some((p) => p.key === "certidoes")
+  ) {
+    contarPaginasCertidoesDisponiveis({ silent: true });
+  }
 }
 
 function renderProcessNeUI() {
   const box = $("proc-ne-mode-box");
   if (box) {
     box.classList.toggle("hidden", state.proc.stage === "etapa1");
+  }
+  const neTypeHint = $("proc-ne-type-hint");
+  if (neTypeHint) {
+    if (state.proc.tipoProcesso === "reforco") {
+      neTypeHint.textContent =
+        "No reforço não existe NE nova: utilize o PDF atualizado desta mesma NE contendo o reforço no histórico (ou reserve as folhas dela no Índice).";
+      neTypeHint.classList.remove("hidden");
+    } else if (state.proc.tipoProcesso === "anulacao") {
+      neTypeHint.textContent =
+        "Na anulação não existe NE nova: utilize o PDF atualizado desta mesma NE contendo a anulação no histórico (ou reserve as folhas dela no Índice).";
+      neTypeHint.classList.remove("hidden");
+    } else {
+      neTypeHint.textContent = "";
+      neTypeHint.classList.add("hidden");
+    }
   }
   const neDisponiveis = (state.proc.pecas || []).filter((p) => p.key === "ne_oficial");
   const neAtivas = neDisponiveis.filter((p) => p.include);
@@ -2160,8 +2415,27 @@ function setNeModo(modo, { autoCount = true } = {}) {
 
 function aplicarRegrasPecasPorEtapa() {
   const stage = state.proc.stage;
+  const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
   const incluirNe = state.proc.neModo === "com_ne";
+  const incluirReq = state.proc.reqModo === "com_req";
+  const incluirCert = tipo !== "anulacao" && state.proc.certModo === "com_cert";
+
   for (const p of state.proc.pecas) {
+    if (p.key === "requisicao" && !incluirReq) {
+      p.include = false;
+      p.countOnly = false;
+      continue;
+    }
+    if (p.key === "certidoes" && !incluirCert) {
+      p.include = false;
+      p.countOnly = false;
+      continue;
+    }
+    if (p.key === "nc" && tipo === "anulacao") {
+      p.include = false;
+      p.countOnly = false;
+      continue;
+    }
     if (stage === "etapa1") {
       if (p.key === "indice" || p.key === "ne_oficial" || p.key === "encerramento") {
         p.include = false;
@@ -2200,15 +2474,22 @@ function aplicarRegrasPecasPorEtapa() {
 function renderStageSummary() {
   const el = $("proc-stage-summary");
   if (!el) return;
+  const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
+  const prefixo =
+    tipo === "reforco" ? "[Reforço] " : tipo === "anulacao" ? "[Anulação] " : "";
   if (state.proc.stage === "etapa1") {
     el.innerHTML =
-      "<strong>Etapa 1 · Assinatura:</strong> imprime <strong>Capa, Termo de Abertura, Requisição, NC e Certidões</strong> para enviar à assinatura (sem Índice, Nota de Empenho nem Termo de Encerramento).";
+      tipo === "anulacao"
+        ? `<strong>${prefixo}Etapa 1 · Assinatura:</strong> imprime <strong>Capa, Termo de Abertura e Requisição de Anulação</strong> (sem Certidões, Índice, NE nem Termo de Encerramento).`
+        : `<strong>${prefixo}Etapa 1 · Assinatura:</strong> imprime <strong>Capa, Termo de Abertura, ${escapeHtml(rotuloRequisicaoPorTipo(tipo))}, NC e Certidões</strong> para enviar à assinatura (sem Índice, Nota de Empenho nem Termo de Encerramento).`;
   } else if (state.proc.stage === "etapa2") {
     el.innerHTML =
-      "<strong>Etapa 2 · Fechamento:</strong> imprime apenas <strong>Índice, Nota de Empenho (opcional) e Termo de Encerramento</strong> para juntar ao processo já assinado. As peças da Etapa 1 continuam sendo contadas no Índice sem reimprimir.";
+      `<strong>${prefixo}Etapa 2 · Fechamento:</strong> imprime apenas <strong>Índice, Nota de Empenho (opcional) e Termo de Encerramento</strong> para juntar ao processo já assinado. As peças da Etapa 1 (e eventuais folhas reservadas) continuam sendo contadas no Índice sem reimprimir.`;
   } else {
     el.innerHTML =
-      "<strong>Processo Completo:</strong> imprime todas as peças em um único PDF (<strong>Capa, Índice, T.A, Requisição, NC, Certidões, Nota de Empenho [opcional] e Termo de Encerramento</strong>).";
+      tipo === "anulacao"
+        ? `<strong>${prefixo}Processo Completo:</strong> imprime em um único PDF <strong>Capa, Índice, T.A, Requisição de Anulação, Nota de Empenho [opcional] e Termo de Encerramento</strong> (sem Certidões).`
+        : `<strong>${prefixo}Processo Completo:</strong> imprime todas as peças em um único PDF (<strong>Capa, Índice, T.A, ${escapeHtml(rotuloRequisicaoPorTipo(tipo))}, NC, Certidões, Nota de Empenho [opcional] e Termo de Encerramento</strong>).`;
   }
 }
 
@@ -2240,6 +2521,7 @@ function setProcessStage(stage) {
   renderStageSummary();
   renderProcessPieces();
   renderProcessRequisitionUI();
+  renderProcessCertidoesUI();
   renderProcessNeUI();
   renderProcessAlerts();
   saveProcessDraftSession();
@@ -2260,15 +2542,21 @@ function inferirDadosDasNes(neList) {
   const odIso = odDates.length ? odDates[odDates.length - 1] : "";
   const objSug = neList.map((n) => n.objeto_sugerido).find(Boolean) || primeira.descricao || "";
 
+  state.proc.tipoProcesso = "principal";
   state.proc.dataRequisicaoIso = reqIso;
   state.proc.dataAssinaturaOdIso = odIso;
   state.proc.objeto = objSug;
   state.proc.capaCodigo = "";
   state.proc.capaCodigoEditadoManual = false;
-  const temReqAcervo = neList.some((n) => (n.documentos || []).some((d) => d.tipo === "requisicao"));
+  const temReqAcervo = neList.some((n) =>
+    (n.documentos || []).some((d) => d.tipo === "requisicao" && docRequisicaoCorrespondeTipo(d, "principal"))
+  );
   state.proc.reqModo = temReqAcervo ? "com_req" : "sem_req";
   state.proc.reservarFolhasReq = 0;
   state.proc.pularCarimboReq = false;
+  const temCertAcervo = neList.some((n) => (n.certidoes || []).length > 0);
+  state.proc.certModo = temCertAcervo ? "com_cert" : "sem_cert";
+  state.proc.reservarFolhasCert = 0;
   const temNeAcervo = neList.some((n) => n.tem_pdf);
   state.proc.neModo = temNeAcervo ? "com_ne" : "sem_ne";
   state.proc.reservarFolhasNe = 0;
@@ -2283,6 +2571,9 @@ function inferirDadosDasNes(neList) {
         Array.isArray(draft.neIds) &&
         draft.neIds.join("|") === state.proc.neIds.join("|")
       ) {
+        if (["principal", "reforco", "anulacao"].includes(draft.tipoProcesso)) {
+          state.proc.tipoProcesso = draft.tipoProcesso;
+        }
         if (draft.dataRequisicaoIso) state.proc.dataRequisicaoIso = draft.dataRequisicaoIso;
         if (draft.dataAssinaturaOdIso) state.proc.dataAssinaturaOdIso = draft.dataAssinaturaOdIso;
         if (draft.objeto) state.proc.objeto = draft.objeto;
@@ -2299,6 +2590,12 @@ function inferirDadosDasNes(neList) {
         if (typeof draft.pularCarimboReq === "boolean") {
           state.proc.pularCarimboReq = draft.pularCarimboReq;
         }
+        if (draft.certModo === "com_cert" || draft.certModo === "sem_cert") {
+          state.proc.certModo = draft.certModo;
+        }
+        if (Number.isFinite(Number(draft.reservarFolhasCert))) {
+          state.proc.reservarFolhasCert = Math.max(0, Math.min(50, Number(draft.reservarFolhasCert)));
+        }
         if (draft.neModo === "com_ne" || draft.neModo === "sem_ne") {
           state.proc.neModo = draft.neModo;
         }
@@ -2314,6 +2611,8 @@ function inferirDadosDasNes(neList) {
 }
 
 function rebuildProcessPiecesPreservingLocal() {
+  const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
+  const rotReq = rotuloRequisicaoPorTipo(tipo);
   const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
   const localExtras = state.proc.pecas.filter((p) => p.origem === "local");
   const localReqs = localExtras.filter((p) => p.key === "requisicao");
@@ -2326,16 +2625,20 @@ function rebuildProcessPiecesPreservingLocal() {
     { uid: "gen_abertura", key: "abertura", rotulo: "Termo de Abertura", origem: "gerado", include: true, countOnly: false, sub: "Folha 01 · data da Requisição" },
   ];
 
-  // Requisições do acervo
+  // Requisições do acervo filtradas pelo tipo de processo (Principal / Reforço / Anulação)
   const seenPaths = new Set();
   for (const ne of nes) {
     for (const d of ne.documentos || []) {
-      if (d.tipo === "requisicao" && !seenPaths.has(d.caminho_relativo)) {
+      if (
+        d.tipo === "requisicao" &&
+        docRequisicaoCorrespondeTipo(d, tipo) &&
+        !seenPaths.has(d.caminho_relativo)
+      ) {
         seenPaths.add(d.caminho_relativo);
         pecas.push({
           uid: `acervo_${d.caminho_relativo}`,
           key: "requisicao",
-          rotulo: "Requisição",
+          rotulo: rotReq,
           origem: "acervo",
           doc: d,
           include: true,
@@ -2346,6 +2649,7 @@ function rebuildProcessPiecesPreservingLocal() {
     }
   }
   for (const lr of localReqs) {
+    lr.rotulo = rotReq;
     pecas.push(lr);
   }
 
@@ -2365,51 +2669,60 @@ function rebuildProcessPiecesPreservingLocal() {
           rotulo: "Nota de crédito",
           origem: "acervo",
           doc: ncDoc,
-          include: true,
+          include: tipo !== "anulacao",
           countOnly: false,
-          sub: `${nc.chave} · ${ncDoc.nome_arquivo}`,
+          sub: `${nc.chave} · ${ncDoc.nome_arquivo}${tipo === "anulacao" ? " (opcional na anulação)" : ""}`,
         });
       }
     }
   }
 
-  // Demais extras locais arrastados/anexados pelo operador (Despacho/BAR/Certidões)
+  // Demais extras locais arrastados/anexados pelo operador (Despacho/BAR/BI)
   for (const ex of localOthers) {
+    if (tipo === "anulacao" && ex.key === "certidoes") continue;
     pecas.push(ex);
   }
 
-  // Certidões dos fornecedores (priorizando data exata da NE; se não houver, consulta mais próxima)
-  for (const ne of nes) {
-    if (ne.favorecido_tipo !== "CNPJ") continue;
-    const certs = ne.certidoes || [];
-    let selecionadas = certs.filter((c) => c.mesma_data_emissao);
-    if (!selecionadas.length && certs.length) {
-      const refIso = certs[0].data_emissao_iso;
-      selecionadas = certs.filter((c) => c.data_emissao_iso === refIso);
-    }
-    for (const c of selecionadas) {
-      if (seenPaths.has(c.caminho_relativo)) continue;
-      seenPaths.add(c.caminho_relativo);
-      pecas.push({
-        uid: `cert_${c.caminho_relativo}`,
-        key: "certidoes",
-        rotulo: "Certidões",
-        origem: "acervo",
-        doc: {
-          tipo: "certidao",
-          rotulo: c.tipo_rotulo,
-          caminho_relativo: c.caminho_relativo,
-          nome_arquivo: c.nome_arquivo,
-          tamanho_bytes: c.tamanho_bytes,
-        },
-        include: true,
-        countOnly: false,
-        sub: `${ne.favorecido_nome} · ${c.tipo_rotulo} (${c.data_emissao}${c.mesma_data_emissao ? " · data exata" : ""})`,
-      });
+  // Certidões dos fornecedores (omitidas na Anulação)
+  if (tipo !== "anulacao") {
+    for (const ne of nes) {
+      if (ne.favorecido_tipo !== "CNPJ") continue;
+      const certs = ne.certidoes || [];
+      let selecionadas = certs.filter((c) => c.mesma_data_emissao);
+      if (!selecionadas.length && certs.length) {
+        const refIso = certs[0].data_emissao_iso;
+        selecionadas = certs.filter((c) => c.data_emissao_iso === refIso);
+      }
+      for (const c of selecionadas) {
+        if (seenPaths.has(c.caminho_relativo)) continue;
+        seenPaths.add(c.caminho_relativo);
+        pecas.push({
+          uid: `cert_${c.caminho_relativo}`,
+          key: "certidoes",
+          rotulo: "Certidões",
+          origem: "acervo",
+          doc: {
+            tipo: "certidao",
+            rotulo: c.tipo_rotulo,
+            caminho_relativo: c.caminho_relativo,
+            nome_arquivo: c.nome_arquivo,
+            tamanho_bytes: c.tamanho_bytes,
+          },
+          include: true,
+          countOnly: false,
+          sub: `${ne.favorecido_nome} · ${c.tipo_rotulo} (${c.data_emissao}${c.mesma_data_emissao ? " · data exata" : ""})`,
+        });
+      }
     }
   }
 
   // Notas de Empenho assinadas (acervo + anexos locais)
+  const sufixoNe =
+    tipo === "reforco"
+      ? " (NE com reforço no histórico)"
+      : tipo === "anulacao"
+      ? " (NE com anulação no histórico)"
+      : "";
   for (const ne of nes) {
     const neDoc = (ne.documentos || []).find((d) => d.tipo === "ne_oficial");
     if (neDoc && !seenPaths.has(neDoc.caminho_relativo)) {
@@ -2422,7 +2735,7 @@ function rebuildProcessPiecesPreservingLocal() {
         doc: neDoc,
         include: false,
         countOnly: false,
-        sub: `${ne.chave} · ${neDoc.nome_arquivo}`,
+        sub: `${ne.chave} · ${neDoc.nome_arquivo}${sufixoNe}`,
       });
     }
   }
@@ -2478,15 +2791,28 @@ function renderProcessAlerts() {
     (p) => p.key === "requisicao" && (p.include || p.countOnly)
   );
   if (state.proc.reqModo === "com_req" && !temReqIncluida) {
-    avisos.push("Caso 2 selecionado: anexe a Requisição assinada escaneada (PDF) na Seção 3.");
+    avisos.push("Caso 2 selecionado: anexe o PDF da Requisição na Seção 3 ou alterne para reservar folhas da requisição física.");
   }
-  for (const ne of nes) {
-    if (ne.favorecido_tipo === "CNPJ") {
-      const st = ne.certidoes_resumo?.status;
-      if (st === "AUSENTE") avisos.push(`${ne.chave} (${ne.favorecido_nome}): sem certidões anexadas.`);
-      else if (st === "DATA_DIVERGENTE") avisos.push(`${ne.chave}: certidões têm data diferente da emissão (${ne.data_emissao}).`);
-      else if (st === "INCOMPLETA") avisos.push(`${ne.chave}: ${ne.certidoes_resumo?.status_rotulo}.`);
-      else if (st === "IRREGULAR") erros.push(`${ne.chave}: certidão IRREGULAR ou vencida no SICAF.`);
+
+  const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
+  if (tipo !== "anulacao") {
+    const certReservadaQtd = state.proc.certModo === "sem_cert" ? Number(state.proc.reservarFolhasCert) || 0 : 0;
+    if (state.proc.certModo === "sem_cert") {
+      if (certReservadaQtd <= 0 && nes.some((n) => n.favorecido_tipo === "CNPJ")) {
+        avisos.push(
+          "Certidões físicas selecionadas com 0 folhas reservadas: informe quantas páginas de certidões impressas entram no Índice (ou alterne para usar os PDFs do Drive)."
+        );
+      }
+    } else {
+      for (const ne of nes) {
+        if (ne.favorecido_tipo === "CNPJ") {
+          const st = ne.certidoes_resumo?.status;
+          if (st === "AUSENTE") avisos.push(`${ne.chave} (${ne.favorecido_nome}): sem certidões no Drive — anexe os PDFs ou reserve as folhas físicas.`);
+          else if (st === "DATA_DIVERGENTE") avisos.push(`${ne.chave}: certidões no Drive têm data diferente da emissão (${ne.data_emissao}).`);
+          else if (st === "INCOMPLETA") avisos.push(`${ne.chave}: ${ne.certidoes_resumo?.status_rotulo}.`);
+          else if (st === "IRREGULAR") erros.push(`${ne.chave}: certidão IRREGULAR ou vencida no SICAF.`);
+        }
+      }
     }
   }
 
@@ -2496,6 +2822,7 @@ function renderProcessAlerts() {
     dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
     exigirAbertura: false,
     exigirEncerramento: false,
+    ignorarComparacaoEmissao: tipo !== "principal",
   });
   erros.push(...cron.erros);
   avisos.push(...cron.avisos);
@@ -2514,11 +2841,12 @@ function renderProcessAlerts() {
 }
 
 function renderProcessNesAndInputs() {
+  const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
   const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
   const ug = nes[0]?.ug || "160329";
   const numeros = nes.map((n) => n.numero || n.chave.slice(-6));
-  const codCompleto = formatarCodigoCapa(ug, numeros);
-  const codCompacto = compactarFaixasNe(ug, numeros);
+  const codCompleto = formatarCodigoCapaComTipo(ug, numeros, tipo, false);
+  const codCompacto = formatarCodigoCapaComTipo(ug, numeros, tipo, true);
   if (!state.proc.capaCodigoEditadoManual || !state.proc.capaCodigo) {
     state.proc.capaCodigo = numeros.length >= 6 && codCompacto.length < codCompleto.length ? codCompacto : codCompleto;
   }
@@ -2716,6 +3044,7 @@ async function openProcessModal(neIds, triggerEl = null) {
   state.proc.stage = todasAssinadasComPdf ? "etapa2" : "etapa1";
 
   inferirDadosDasNes(nes);
+  setTipoProcesso(state.proc.tipoProcesso, { fromInit: true });
   rebuildProcessPiecesPreservingLocal();
   setCarimboAtivo(state.proc.carimboAtivo);
   setCarimboNumerar(state.proc.carimboNumerar);
@@ -2724,6 +3053,7 @@ async function openProcessModal(neIds, triggerEl = null) {
   renderProcessNesAndInputs();
   renderProcessPieces();
   renderProcessRequisitionUI();
+  renderProcessCertidoesUI();
   renderProcessNeUI();
   renderProcessAlerts();
 
@@ -2908,6 +3238,7 @@ async function handleRequisicaoUpload(file, targetNeIds = []) {
       const res = await state.provider.uploadRequisicao({
         ug,
         neChaves,
+        tipoDiex: tipoDiexPorTipoProcesso(state.proc.tipoProcesso),
         fileName: file.name,
         bytes,
       });
@@ -2929,7 +3260,7 @@ async function handleRequisicaoUpload(file, targetNeIds = []) {
   const nova = {
     uid: `local_req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     key: "requisicao",
-    rotulo: "Requisição",
+    rotulo: rotuloRequisicaoPorTipo(state.proc.tipoProcesso),
     origem: "local",
     bytes,
     nomeArquivo: file.name,
@@ -3011,6 +3342,8 @@ function nomeArquivoProcessoGerado(sufixo = "") {
     .map((n) => String(n.numero || n.chave.slice(-6)).replace(/\D/g, ""))
     .map((d) => String(Number(d)).padStart(3, "0"))
     .join("_");
+  const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
+  const tipoTag = tipo === "reforco" ? "REFORCO_" : tipo === "anulacao" ? "ANULACAO_" : "";
   const tag =
     sufixo ||
     (state.proc.stage === "etapa1"
@@ -3018,7 +3351,7 @@ function nomeArquivoProcessoGerado(sufixo = "") {
       : state.proc.stage === "etapa2"
       ? "ETAPA2"
       : "COMPLETO");
-  return `NE_${nums} (${ug}) - ${ano}_${tag}.pdf`;
+  return `NE_${nums} (${ug}) - ${ano}_${tipoTag}${tag}.pdf`;
 }
 
 function wireProcessModalEvents() {
@@ -3026,6 +3359,10 @@ function wireProcessModalEvents() {
   $("process-modal").addEventListener("click", (e) => {
     if (e.target === $("process-modal")) closeProcessModal();
   });
+
+  $("btn-proc-type-principal")?.addEventListener("click", () => setTipoProcesso("principal"));
+  $("btn-proc-type-reforco")?.addEventListener("click", () => setTipoProcesso("reforco"));
+  $("btn-proc-type-anulacao")?.addEventListener("click", () => setTipoProcesso("anulacao"));
 
   $("btn-stage-1").addEventListener("click", () => setProcessStage("etapa1"));
   $("btn-stage-2").addEventListener("click", () => setProcessStage("etapa2"));
@@ -3062,6 +3399,20 @@ function wireProcessModalEvents() {
     e.target.value = "";
     if (!file) return;
     await handleRequisicaoUpload(file, state.proc.neIds);
+  });
+
+  $("btn-cert-case-1")?.addEventListener("click", () => setCertModo("sem_cert"));
+  $("btn-cert-case-2")?.addEventListener("click", () => setCertModo("com_cert"));
+
+  $("proc-cert-reservar-folhas")?.addEventListener("input", () => {
+    const val = Math.max(0, Math.min(50, Number($("proc-cert-reservar-folhas").value) || 0));
+    state.proc.reservarFolhasCert = val;
+    renderProcessAlerts();
+    saveProcessDraftSession();
+  });
+
+  $("btn-cert-count-acervo")?.addEventListener("click", async () => {
+    await contarPaginasCertidoesDisponiveis({ silent: false });
   });
 
   $("btn-ne-case-1")?.addEventListener("click", () => setNeModo("sem_ne"));
@@ -3105,11 +3456,12 @@ function wireProcessModalEvents() {
   });
 
   $("btn-proc-compact-capa").addEventListener("click", () => {
+    const tipo = normalizarTipoProcesso(state.proc.tipoProcesso);
     const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
     const ug = nes[0]?.ug || "160329";
     const numeros = nes.map((n) => n.numero || n.chave.slice(-6));
-    const codCompleto = formatarCodigoCapa(ug, numeros);
-    const codCompacto = compactarFaixasNe(ug, numeros);
+    const codCompleto = formatarCodigoCapaComTipo(ug, numeros, tipo, false);
+    const codCompacto = formatarCodigoCapaComTipo(ug, numeros, tipo, true);
     state.proc.capaCodigo = state.proc.capaCodigo === codCompacto ? codCompleto : codCompacto;
     state.proc.capaCodigoEditadoManual = true;
     $("proc-capa-codigo").value = state.proc.capaCodigo;
@@ -3126,6 +3478,7 @@ function wireProcessModalEvents() {
     rebuildProcessPiecesPreservingLocal();
     renderProcessNesAndInputs();
     renderProcessPieces();
+    renderProcessCertidoesUI();
     renderProcessNeUI();
     renderProcessAlerts();
     saveProcessDraftSession();
@@ -3140,6 +3493,7 @@ function wireProcessModalEvents() {
     rebuildProcessPiecesPreservingLocal();
     renderProcessNesAndInputs();
     renderProcessPieces();
+    renderProcessCertidoesUI();
     renderProcessNeUI();
     renderProcessAlerts();
     saveProcessDraftSession();
@@ -3180,10 +3534,13 @@ function wireProcessModalEvents() {
     const cnpj = sel.value || "";
     const razao = opt?.dataset?.razao || "FORNECEDOR";
     await handleCertidoesUpload(files, cnpj, razao, state.proc.neIds);
+    state.proc.certModo = "com_cert";
     rebuildProcessPiecesPreservingLocal();
     renderProcessNesAndInputs();
     renderProcessPieces();
+    renderProcessCertidoesUI();
     renderProcessAlerts();
+    saveProcessDraftSession();
   });
 
   $("input-proc-extra-pdf").addEventListener("change", async (e) => {
@@ -3233,7 +3590,14 @@ function wireProcessModalEvents() {
         }
       }
       if (p.key === "requisicao") {
+        const anyReqAtiva = state.proc.pecas.some((x) => x.key === "requisicao" && (x.include || x.countOnly));
+        state.proc.reqModo = anyReqAtiva ? "com_req" : "sem_req";
         renderProcessRequisitionUI();
+      }
+      if (p.key === "certidoes" && state.proc.tipoProcesso !== "anulacao") {
+        const anyCertAtiva = state.proc.pecas.some((x) => x.key === "certidoes" && (x.include || x.countOnly));
+        state.proc.certModo = anyCertAtiva ? "com_cert" : "sem_cert";
+        renderProcessCertidoesUI();
       }
       renderProcessPieces();
       renderProcessAlerts();
@@ -3280,6 +3644,7 @@ function wireProcessModalEvents() {
       state.proc.pecas.splice(idx, 1);
       renderProcessPieces();
       renderProcessRequisitionUI();
+      renderProcessCertidoesUI();
       renderProcessNeUI();
       renderProcessAlerts();
     }
@@ -3320,11 +3685,19 @@ function wireProcessModalEvents() {
   });
 
   $("btn-open-diex-modal")?.addEventListener("click", () => {
-    openDiexModal(state.proc.neIds, { triggerEl: $("btn-open-diex-modal"), fromProcessModal: true });
+    openDiexModal(state.proc.neIds, {
+      triggerEl: $("btn-open-diex-modal"),
+      fromProcessModal: true,
+      forcedTipo: tipoDiexPorTipoProcesso(state.proc.tipoProcesso),
+    });
   });
 
   $("btn-gen-diex-shortcut")?.addEventListener("click", () => {
-    openDiexModal(state.proc.neIds, { triggerEl: $("btn-gen-diex-shortcut"), fromProcessModal: true });
+    openDiexModal(state.proc.neIds, {
+      triggerEl: $("btn-gen-diex-shortcut"),
+      fromProcessModal: true,
+      forcedTipo: tipoDiexPorTipoProcesso(state.proc.tipoProcesso),
+    });
   });
 
   $("btn-open-site-req")?.addEventListener("click", () => {
@@ -3332,6 +3705,7 @@ function wireProcessModalEvents() {
       const nes = state.proc.neIds.map((id) => state.index?.neMap.get(id)).filter(Boolean);
       const prefs = loadDiexPrefs();
       const dados = inferirDadosDiexDasNes(nes, state.index?.ncByChave, prefs);
+      dados.tipo = tipoDiexPorTipoProcesso(state.proc.tipoProcesso);
       if (state.proc.dataRequisicaoIso) dados.cabecalho.dataIso = state.proc.dataRequisicaoIso;
       const url = montarUrlSiteRequisicoes(prefs.siteUrl || state.diex.siteUrl, dados);
       window.open(url, "_blank", "noopener,noreferrer");
@@ -3453,8 +3827,13 @@ function wireProcessModalEvents() {
         incluirIndice: true,
         aplicarCarimbo: false,
         reservarFolhasRequisicao: state.proc.reqModo === "sem_req" ? state.proc.reservarFolhasReq : 0,
+        reservarFolhasCertidoes:
+          state.proc.tipoProcesso !== "anulacao" && state.proc.certModo === "sem_cert"
+            ? state.proc.reservarFolhasCert
+            : 0,
         reservarFolhasNe:
           state.proc.stage !== "etapa1" && state.proc.neModo === "sem_ne" ? state.proc.reservarFolhasNe : 0,
+        rotuloRequisicao: rotuloRequisicaoPorTipo(state.proc.tipoProcesso),
         brasaoBytes: brasao,
         onProgress: setProgress,
       });
@@ -3480,6 +3859,7 @@ function wireProcessModalEvents() {
       dataAssinaturaOdIso: state.proc.dataAssinaturaOdIso,
       exigirAbertura: incAbertImprimir,
       exigirEncerramento: incEncerrImprimir,
+      ignorarComparacaoEmissao: state.proc.tipoProcesso !== "principal",
     });
     if (cron.erros.length) {
       showToast(cron.erros[0], 5500);
@@ -3571,8 +3951,13 @@ function wireProcessModalEvents() {
         numerarCarimbo: state.proc.carimboNumerar,
         rubricaImg: await getRubricaForStamp(),
         reservarFolhasRequisicao: state.proc.reqModo === "sem_req" ? state.proc.reservarFolhasReq : 0,
+        reservarFolhasCertidoes:
+          state.proc.tipoProcesso !== "anulacao" && state.proc.certModo === "sem_cert"
+            ? state.proc.reservarFolhasCert
+            : 0,
         reservarFolhasNe:
           state.proc.stage !== "etapa1" && state.proc.neModo === "sem_ne" ? state.proc.reservarFolhasNe : 0,
+        rotuloRequisicao: rotuloRequisicaoPorTipo(state.proc.tipoProcesso),
         brasaoBytes: brasao,
         onProgress: setProgress,
       });
@@ -3997,7 +4382,7 @@ function nomeArquivoDiexGerado() {
   return `${pref}_${ug}_${ne}.pdf`;
 }
 
-function openDiexModal(neIds, { triggerEl = null, fromProcessModal = false } = {}) {
+function openDiexModal(neIds, { triggerEl = null, fromProcessModal = false, forcedTipo = null } = {}) {
   const nes = (neIds || []).map((id) => state.index?.neMap.get(id)).filter(Boolean);
   if (!nes.length) {
     showToast("Selecione ao menos uma Nota de Empenho pública.");
@@ -4018,6 +4403,10 @@ function openDiexModal(neIds, { triggerEl = null, fromProcessModal = false } = {
         }
       }
     } catch {}
+
+    if (forcedTipo && ["REQUISICAO", "REFORCO", "ANULACAO"].includes(forcedTipo)) {
+      dados.tipo = forcedTipo;
+    }
 
     state.diex.data = dados;
     state.diex.openedFromProcessModal = Boolean(fromProcessModal);
@@ -4274,28 +4663,43 @@ function wireDiexModalEvents() {
   $("btn-diex-incluir-proc").addEventListener("click", async () => {
     if (!state.diex.outputBytes || !state.diex.data) return;
     const d = state.diex.data;
-    const bytesCopy = new Uint8Array(state.diex.outputBytes);
     const fname = state.diex.outputFilename || nomeArquivoDiexGerado();
-    const isInicial = d.tipo === "REQUISICAO";
-    const rotulo = isInicial ? "Requisição" : d.tipo === "REFORCO" ? "Termo de Reforço" : "Termo de Anulação";
+    const tipoProcAlvo =
+      d.tipo === "REFORCO" ? "reforco" : d.tipo === "ANULACAO" ? "anulacao" : "principal";
+    const rotulo = rotuloRequisicaoPorTipo(tipoProcAlvo);
+
+    // Gera versão limpa sem carimbo duplicado para que o montador numere Fls. NN corretamente
+    let bytesParaProcesso = new Uint8Array(state.diex.outputBytes);
+    try {
+      const brasao = await ensureBrasaoBytes();
+      bytesParaProcesso = await gerarDiexPdf(d, brasao, { aplicarCarimbo: false });
+    } catch {}
 
     if (!state.diex.openedFromProcessModal || $("process-modal").classList.contains("hidden")) {
       await openProcessModal(d.neIds || []);
     }
+    if (state.proc.tipoProcesso !== tipoProcAlvo) {
+      setTipoProcesso(tipoProcAlvo);
+    }
+    if (d.cabecalho?.dataIso) {
+      state.proc.dataRequisicaoIso = d.cabecalho.dataIso;
+    }
     state.proc.pecas.push({
       uid: `local_diex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      key: isInicial ? "requisicao" : "extra",
+      key: "requisicao",
       rotulo,
       origem: "local",
-      bytes: bytesCopy,
+      bytes: bytesParaProcesso,
       nomeArquivo: fname,
       include: true,
       sub: `${fname} (DIEx gerado agora)`,
     });
-    if (isInicial) state.proc.reqModo = "com_req";
+    state.proc.reqModo = "com_req";
     rebuildProcessPiecesPreservingLocal();
+    renderProcessNesAndInputs();
     renderProcessPieces();
     renderProcessRequisitionUI();
+    renderProcessCertidoesUI();
     renderProcessAlerts();
     saveProcessDraftSession();
     closeDiexModal();

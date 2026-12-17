@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="ui/v1/bcms-tokens.css">
   <link rel="stylesheet" href="ui/v1/bcms-base.css">
   <link rel="stylesheet" href="design-tokens.css?v=20261216e">
-  <link rel="stylesheet" href="styles.css?v=20261216f">
+  <link rel="stylesheet" href="styles.css?v=20261217a">
   <script src="ui/v1/bcms-tema.js" defer></script>
 </head>
 <body>
@@ -549,6 +549,21 @@
 
       <div class="modal-body-split proc-modal-body">
         <div class="modal-details-pane proc-config-pane">
+          <fieldset class="proc-req-mode-box proc-mode-fieldset proc-type-fieldset">
+            <legend class="proc-mode-legend">Tipo de Processo</legend>
+            <div class="proc-req-case-tabs proc-type-tabs" role="group" aria-label="Tipo de processo de empenho">
+              <button id="btn-proc-type-principal" type="button" class="btn btn-sm proc-req-case-btn is-active" data-proc-type="principal" aria-pressed="true" title="Processo principal de empenho (Capa, Índice, T.A, Requisição, NC, Certidões, NE e T.E)">
+                Processo Principal
+              </button>
+              <button id="btn-proc-type-reforco" type="button" class="btn btn-sm proc-req-case-btn" data-proc-type="reforco" aria-pressed="false" title="Processo de Reforço de Empenho (Capa, Índice, T.A, Requisição, NC, Certidões, NE com reforço no histórico e T.E)">
+                Reforço de Empenho
+              </button>
+              <button id="btn-proc-type-anulacao" type="button" class="btn btn-sm proc-req-case-btn" data-proc-type="anulacao" aria-pressed="false" title="Processo de Anulação de Empenho (sem Certidões — Capa, Índice, T.A, Requisição, NE com anulação no histórico e T.E)">
+                Anulação de Empenho
+              </button>
+            </div>
+            <span id="proc-type-hint" class="hint"></span>
+          </fieldset>
           <div id="proc-stage-summary" class="proc-stage-summary" role="status" aria-live="polite"></div>
           <div id="proc-alerts-box" class="proc-alerts-box hidden"></div>
 
@@ -622,15 +637,15 @@
               <legend class="proc-mode-legend">Situação da Requisição</legend>
               <div class="proc-req-case-tabs" role="group" aria-label="Situação da Requisição">
                 <button id="btn-req-case-1" type="button" class="btn btn-sm proc-req-case-btn is-active" aria-pressed="true">
-                  1. Sem requisição assinada (para assinatura)
+                  1. Requisição física / reservar folhas no Índice
                 </button>
                 <button id="btn-req-case-2" type="button" class="btn btn-sm proc-req-case-btn" aria-pressed="false">
-                  2. Com requisição já assinada (anexar PDF)
+                  2. Anexar PDF da requisição (no processo)
                 </button>
               </div>
               <div id="proc-req-case-1-box" class="proc-req-subbox">
                 <div class="proc-req-subrow">
-                  <label for="proc-req-reservar-folhas">Reservar folhas no Índice para a Requisição física (ex: 1 ou 2 págs.):</label>
+                  <label for="proc-req-reservar-folhas">Páginas da Requisição física a reservar no Índice (ex: 1 ou 2 págs.):</label>
                   <input id="proc-req-reservar-folhas" type="number" inputmode="numeric" min="0" max="50" value="0" class="proc-req-num-input" aria-describedby="proc-req-reserva-hint">
                 </div>
                 <div class="proc-req-subrow" style="margin-top:4px;">
@@ -641,7 +656,7 @@
                     Abrir no Site de Requisições (Word/PCA)
                   </button>
                 </div>
-                <span id="proc-req-reserva-hint" class="hint">Você pode gerar o DIEx oficial em PDF aqui mesmo (já entra no processo para assinatura) ou reservar páginas no Índice sem inserir páginas em branco.</span>
+                <span id="proc-req-reserva-hint" class="hint">Se a requisição já existe fisicamente em papel, informe quantas páginas ela tem acima para reservá-las no Índice sem imprimir páginas em branco. Ou clique em "Gerar DIEx" para montar do zero.</span>
               </div>
               <div id="proc-req-case-2-box" class="proc-req-subbox hidden">
                 <div class="proc-req-subrow">
@@ -658,8 +673,41 @@
               </div>
             </fieldset>
 
+            <fieldset id="proc-cert-mode-box" class="proc-req-mode-box proc-mode-fieldset">
+              <legend class="proc-mode-legend">Situação das Certidões</legend>
+              <div class="proc-req-case-tabs" role="group" aria-label="Situação das Certidões">
+                <button id="btn-cert-case-1" type="button" class="btn btn-sm proc-req-case-btn" aria-pressed="false">
+                  1. Certidões já impressas (reservar folhas no Índice)
+                </button>
+                <button id="btn-cert-case-2" type="button" class="btn btn-sm proc-req-case-btn is-active" aria-pressed="true">
+                  2. Usar Certidões em PDF (Drive / anexar)
+                </button>
+              </div>
+              <div id="proc-cert-case-1-box" class="proc-req-subbox hidden">
+                <div class="proc-req-subrow">
+                  <label for="proc-cert-reservar-folhas">Páginas de Certidões físicas a reservar no Índice (ex: 4 págs.):</label>
+                  <input id="proc-cert-reservar-folhas" type="number" inputmode="numeric" min="0" max="50" value="0" class="proc-req-num-input" aria-describedby="proc-cert-reserva-hint">
+                  <button id="btn-cert-count-acervo" type="button" class="btn btn-sm hidden" title="Contar automaticamente as páginas das certidões em PDF no acervo">
+                    Contar do PDF
+                  </button>
+                </div>
+                <span id="proc-cert-reserva-hint" class="hint">Para certidões já impressas em papel que não estão no Drive: não imprime páginas em branco, mas reserva as folhas no Índice e numera corretamente a Nota de Empenho e o Termo de Encerramento.</span>
+              </div>
+              <div id="proc-cert-case-2-box" class="proc-req-subbox">
+                <div id="proc-certs-summary" class="proc-certs-summary"></div>
+                <div class="proc-upload-bar" style="margin-top:4px;">
+                  <label class="btn btn-sm btn-primary" for="input-proc-upload-certs" style="cursor:pointer;">
+                    + Anexar Certidões (PDF)
+                  </label>
+                  <input id="input-proc-upload-certs" type="file" accept="application/pdf" multiple class="sr-only">
+                  <select id="sel-proc-upload-cnpj" class="sort-select" title="Fornecedor para vincular as certidões enviadas"></select>
+                </div>
+              </div>
+            </fieldset>
+
             <fieldset id="proc-ne-mode-box" class="proc-req-mode-box proc-mode-fieldset hidden">
               <legend class="proc-mode-legend">Situação da Nota de Empenho (Etapa 2 / Completo)</legend>
+              <span id="proc-ne-type-hint" class="hint hidden"></span>
               <div class="proc-req-case-tabs" role="group" aria-label="Situação da Nota de Empenho">
                 <button id="btn-ne-case-1" type="button" class="btn btn-sm proc-req-case-btn" aria-pressed="false">
                   1. Não imprimir NE (reservar folhas no Índice)
@@ -692,15 +740,9 @@
                 </label>
               </div>
             </fieldset>
-            <div id="proc-certs-summary" class="proc-certs-summary"></div>
             <div class="proc-upload-bar">
-              <label class="btn btn-sm" for="input-proc-upload-certs" style="cursor:pointer;">
-                + Anexar Certidões (PDF)
-              </label>
-              <input id="input-proc-upload-certs" type="file" accept="application/pdf" multiple class="sr-only">
-              <select id="sel-proc-upload-cnpj" class="sort-select" title="Fornecedor para vincular as certidões enviadas"></select>
               <label class="btn btn-sm" for="input-proc-extra-pdf" style="cursor:pointer;">
-                + Anexar Requisição / Despacho / BAR (PDF)
+                + Anexar Despacho / BAR / BI / Anexo extra (PDF)
               </label>
               <input id="input-proc-extra-pdf" type="file" accept="application/pdf" multiple class="sr-only">
             </div>
@@ -1043,6 +1085,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="js/vendor/pdf-lib.min.js?v=1.17.1" defer></script>
-  <script type="module" src="js/app.js?v=20261216d"></script>
+  <script type="module" src="js/app.js?v=20261217a"></script>
 </body>
 </html>
