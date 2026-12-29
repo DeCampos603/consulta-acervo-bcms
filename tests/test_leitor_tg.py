@@ -234,19 +234,84 @@ def test_dashboard_de_liquidacao(layout, tmp_path):
     assert nes["2026NE000313"]["valor_empenhado"] == 210845.81
 
 
-@pytest.mark.parametrize("layout", LAYOUTS)
-def test_requisicoes_somam_todas_as_operacoes(layout, tmp_path, monkeypatch):
+@pytest.fixture
+def importadores(tmp_path, monkeypatch):
+    """Módulo app.importadores lendo um EMPENHO.xlsx de teste, sem consultar o TG publicado."""
     if not (REQUISICOES / "app" / "importadores.py").is_file():
         pytest.skip("projeto irmão ausente: Requisicoes-Empenho-BCMS")
     monkeypatch.syspath_prepend(str(REQUISICOES))
     imp = importlib.import_module("app.importadores")
-    _xlsx(tmp_path / "EMPENHO.xlsx", planilha(layout, CASOS_16_12))
     monkeypatch.setattr(imp.config, "EMPENHOS_RAIZ", tmp_path)
+    monkeypatch.setattr(imp.config, "TG_CSV_URL", "")
+    return imp
+
+
+def _ne_do_pdf(numero: int, valor: str, *operacoes: tuple[str, str]) -> dict:
+    ops = [{"data": "06/03/2026", "operacao": nome, "quantidade": "1", "valor_unitario": v, "valor_total": v}
+           for nome, v in operacoes]
+    return {"ug_pasta": "160329", "chave": f"2026NE{numero:06d}", "versao": "003", "tem_pdf": True, "valor_atual": valor,
+            "situacao": "NORMAL", "itens": [{"seq": 1, "valor_liquido": valor, "operacoes": ops}]}
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_requisicoes_somam_todas_as_operacoes(layout, tmp_path, importadores):
+    _xlsx(tmp_path / "EMPENHO.xlsx", planilha(layout, CASOS_16_12))
     nes: dict = {}
-    assert imp._conciliar_planilha_empenhos(nes, progresso=lambda _m: None) == 4
+    assert importadores._conciliar_planilha_empenhos(nes, progresso=lambda _m: None) == 4
     ne313, ne187 = nes["160329:2026NE000313"], nes["160329:2026NE000187"]
     assert Decimal(ne313["valor_atual"]) == Decimal("210845.81")
     assert Decimal(ne313["valor_anulado"]) == Decimal("60001.39")
     assert ne313["situacao"] == "MISTO"
     assert ne187["situacao"] == "TOTALMENTE_ANULADO"
     assert Decimal(ne187["valor_anulado"]) == Decimal("232.78")
+
+
+def test_requisicoes_usam_valor_do_tg_quando_o_pdf_e_anterior(tmp_path, importadores):
+    _xlsx(tmp_path / "EMPENHO.xlsx", planilha("novo", CASOS_16_12))
+    nes = {"160329:2026NE000313": _ne_do_pdf(313, "147199.53", ("Inclusão", "147199.53")),
+           "160329:2026NE000187": _ne_do_pdf(187, "232.78", ("Inclusão", "232.78"))}
+    avisos: list[str] = []
+    importadores._conciliar_planilha_empenhos(nes, progresso=avisos.append)
+    ne313, ne187 = nes["160329:2026NE000313"], nes["160329:2026NE000187"]
+    assert (ne313["valor_atual"], ne313["valor_pdf"], ne313["situacao"]) == ("210845.81", "147199.53", "MISTO")
+    assert ne313["itens"][0]["valor_liquido"] == "210845.81"
+    assert len(ne313["itens"][0]["operacoes"]) == 4
+    assert (Decimal(ne187["valor_atual"]), ne187["situacao"]) == (0, "TOTALMENTE_ANULADO")
+    assert any("2 NEs com valor do TG" in a for a in avisos)
+
+
+def test_requisicoes_mantem_o_pdf_mais_novo_que_o_tg(tmp_path, importadores):
+    """NE 110 da UG 167329 em 18/12/2026: o PDF já tinha a anulação que a planilha de 16/12 não trazia."""
+    _xlsx(tmp_path / "EMPENHO.xlsx", planilha("novo", {110: ("222,04", [(1, "222,04", [("INCLUSAO", "222,04")])])}))
+    pdf = _ne_do_pdf(110, "204.96", ("Inclusão", "222.04"), ("Anulação", "17.08"))
+    nes = {"160329:2026NE000110": pdf}
+    importadores._conciliar_planilha_empenhos(nes, progresso=lambda _m: None)
+    assert pdf["valor_atual"] == "204.96"
+    assert "valor_fonte" not in pdf
+
+
+def test_requisicoes_sem_rede_usam_o_arquivo_local_com_aviso(tmp_path, importadores, monkeypatch):
+    _xlsx(tmp_path / "EMPENHO.xlsx", planilha("novo", CASOS_16_12))
+    monkeypatch.setattr(importadores.config, "TG_CSV_URL", "http://127.0.0.1:9/tg.csv")
+    avisos: list[str] = []
+    assert importadores._conciliar_planilha_empenhos({}, progresso=avisos.append) == 4
+    assert any("*** ATENÇÃO" in a and "NÃO aparecem" in a for a in avisos)
+
+
+def _itens_banco(*operacoes: tuple[str, str]) -> list[dict]:
+    return _ne_do_pdf(1, "0", *operacoes)["itens"]
+
+
+def test_banco_usa_a_fonte_com_mais_operacoes():
+    tg = gbc._parse_tg_rows_into_map(iter(planilha("novo", CASOS_16_12)), 2026, is_xlsx=False)["160329:2026NE000313"]
+    antigo = {"valor_atual": "147199.53", "itens": _itens_banco(("Inclusão", "147199.53"))}
+    assert gbc._aplicar_valor_tg(antigo, tg)
+    assert (antigo["valor_atual_c"], antigo["valor_anulado"], antigo["situacao"]) == (21084581, "60001.39", "MISTO")
+    assert antigo["itens"][0]["valor_liquido_c"] == 21084581
+    assert not gbc._aplicar_valor_tg(antigo, tg), "aplicar de novo não pode duplicar operações"
+
+    novo = {"valor_atual": "210745.81", "itens": _itens_banco(
+        ("Inclusão", "147199.53"), ("Reforço", "123647.67"), ("Anulação", "40000.67"), ("Anulação", "20000.72"),
+        ("Anulação", "100.00"))}
+    assert not gbc._aplicar_valor_tg(novo, tg)
+    assert "valor_atual_c" not in novo

@@ -1161,6 +1161,82 @@ def _build_catalogo_descricoes(dash_data: dict, uasgs_json: dict) -> tuple[dict[
     return pi_desc, nd_desc, uasg_nomes
 
 
+def _sem_none(valor) -> str:
+    """Quantidade e preço ausentes chegam como None ou 'None' (texto, no índice de Requisições)."""
+    return "" if valor in (None, "None") else str(valor)
+
+
+def _tipo_operacao(nome: str) -> str:
+    """'Inclusão' (PDF) e 'Inclusao' (TG) → 'INCL'; também 'REFO' e 'ANUL', que inclui o cancelamento."""
+    tipo = nome[:4].upper()
+    return "ANUL" if tipo == "CANC" else tipo
+
+
+def _operacoes_ne(itens: list[dict]) -> Counter:
+    """Operações da NE como (item, tipo, centavos), para comparar o PDF com o TG."""
+    return Counter(
+        (it.get("seq"), _tipo_operacao(op["operacao"]), op["valor_total_c"])
+        for it in _compactar_itens_ne(itens)
+        for op in it["operacoes"]
+        if op["valor_total_c"]
+    )
+
+
+def _totais_tg(tg_rec: dict) -> dict:
+    """Valor, situação e total por tipo de operação de uma NE, segundo o TG."""
+    soma: Counter = Counter()
+    for (_, tipo, valor_op_c), vezes in _operacoes_ne(tg_rec.get("itens")).items():
+        soma[tipo] += valor_op_c * vezes
+    valor_c = int(tg_rec.get("valor_atual_c") or 0)
+    if valor_c <= 0:
+        situacao, rotulo = "TOTALMENTE_ANULADO", "Totalmente Anulada"
+    elif soma["REFO"] and soma["ANUL"]:
+        situacao, rotulo = "MISTO", "Reforçada e Parcialmente Anulada"
+    elif soma["REFO"]:
+        situacao, rotulo = "REFORCADO", "Reforçada"
+    elif soma["ANUL"]:
+        situacao, rotulo = "PARCIALMENTE_ANULADO", "Parcialmente Anulada"
+    else:
+        situacao, rotulo = "NORMAL", "Empenho Inicial"
+    return {
+        "valor_atual_c": valor_c,
+        "valor_incluido": str(Decimal(soma["INCL"]) / 100),
+        "valor_reforcado": str(Decimal(soma["REFO"]) / 100),
+        "valor_anulado": str(Decimal(soma["ANUL"]) / 100),
+        "situacao": situacao,
+        "situacao_rotulo": rotulo,
+    }
+
+
+def _aplicar_valor_tg(raw: dict, tg_rec: dict) -> bool:
+    """Troca o valor do PDF pelo do TG quando o TG tem operações que o PDF arquivado ainda não tinha.
+
+    As operações de uma NE só se acumulam, então a fonte que contém todas as da outra é a mais recente.
+    Compará-las dispensa confiar em data de arquivo e protege o PDF baixado depois da carga do TG.
+    """
+    do_pdf, do_tg = _operacoes_ne(raw.get("itens")), _operacoes_ne(tg_rec.get("itens"))
+    if do_pdf - do_tg or not do_tg - do_pdf:
+        return False
+
+    raw.update(_totais_tg(tg_rec))
+    itens = _compactar_itens_ne(raw.get("itens"))
+    por_seq = {it["seq"]: it for it in itens}
+    for it_tg in _compactar_itens_ne(tg_rec["itens"]):
+        it = por_seq.get(it_tg["seq"])
+        if it is None:
+            itens.append(it_tg)
+            continue
+        faltam = _operacoes_ne([it_tg]) - _operacoes_ne([it])
+        for op in it_tg["operacoes"]:
+            chave = (it_tg["seq"], _tipo_operacao(op["operacao"]), op["valor_total_c"])
+            if faltam[chave] > 0:
+                faltam[chave] -= 1
+                it["operacoes"].append({**op, "data": ""})  # a data do TG é a da emissão, não a da operação
+        it["valor_liquido_c"] = it_tg["valor_liquido_c"]
+    raw["itens"] = itens
+    return True
+
+
 def _compactar_itens_ne(itens: list[dict]) -> list[dict]:
     saida = []
     for it in itens or []:
@@ -1171,8 +1247,8 @@ def _compactar_itens_ne(itens: list[dict]) -> list[dict]:
                 {
                     "data": op.get("data") or "",
                     "operacao": op.get("operacao") or "",
-                    "quantidade": str(op.get("quantidade") or ""),
-                    "valor_unitario": str(op.get("valor_unitario") or ""),
+                    "quantidade": _sem_none(op.get("quantidade")),
+                    "valor_unitario": _sem_none(op.get("valor_unitario")),
                     "valor_total_c": v_c,
                 }
             )
@@ -1364,12 +1440,11 @@ def gerar_banco(
     # Mesclar histórico do Tesouro Gerencial (inclui NEs PENDENTE sem PDF!)
     tg_map = carregar_historico_tg(acervo_dir, ano_ex, usar_tg_online=usar_tg_online)
     novas_do_tg = 0
+    valor_do_tg: list[str] = []
     for uid, tg_rec in tg_map.items():
-        if uid not in nes_raw:
+        # O índice de Requisições também traz NE sem PDF, mas sem itens nem descrição: o TG é mais completo.
+        if uid not in nes_raw or nes_raw[uid].get("tem_pdf") is False:
             deriv = _derivados_desc(tg_rec.get("descricao"))
-            v_c = int(tg_rec.get("valor_atual_c") or 0)
-            sit_code = "TOTALMENTE_ANULADO" if v_c <= 0 else "NORMAL"
-            sit_rot = "Totalmente Anulada" if v_c <= 0 else "Empenho Inicial"
             nes_raw[uid] = {
                 "chave": tg_rec["chave"],
                 "ug_pasta": tg_rec["ug"],
@@ -1388,9 +1463,7 @@ def gerar_banco(
                 "favorecido_codigo": tg_rec.get("favorecido_codigo") or "",
                 "favorecido_nome": tg_rec.get("favorecido_nome") or "",
                 "descricao": tg_rec.get("descricao") or "",
-                "valor_atual_c": v_c,
-                "situacao": sit_code,
-                "situacao_rotulo": sit_rot,
+                **_totais_tg(tg_rec),
                 "derivados": deriv,
                 "itens": tg_rec.get("itens") or [],
                 "status_tg_assinatura": tg_rec.get("status_tg_assinatura") or "",
@@ -1408,7 +1481,11 @@ def gerar_banco(
                 raw["descricao"] = tg_rec["descricao"]
             if not raw.get("derivados"):
                 raw["derivados"] = _derivados_desc(raw.get("descricao"))
+            if _aplicar_valor_tg(raw, tg_rec):
+                valor_do_tg.append(uid)
 
+    if valor_do_tg:
+        print(f"[TG] {len(valor_do_tg)} NE(s) com valor do TG, mais novo que o do PDF: {', '.join(valor_do_tg)}.")
     if novas_do_tg:
         print(f"[TG] {novas_do_tg} NE(s) incorporadas diretamente do Tesouro Gerencial (sem PDF ainda).")
 
