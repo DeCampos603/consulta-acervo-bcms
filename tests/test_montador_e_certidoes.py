@@ -29,6 +29,7 @@ if str(REQ_PROJETO) not in sys.path:
 import gerar_banco_consulta as gbc  # noqa: E402
 import montador_processo as mp  # noqa: E402
 import servidor_local as srv  # noqa: E402
+from planilha_tg import cabecalho  # noqa: E402
 
 
 def _pdf_simples(texto: str, paginas: int = 1) -> bytes:
@@ -164,8 +165,8 @@ def test_tg_xlsx_pendente_sem_pdf(tmp_path: Path):
     # Monta pasta de acervo sintética com EMPENHO.xlsx contendo NE PENDENTE sem PDF
     wb = openpyxl.Workbook()
     ws = wb.active
-    for _ in range(5):
-        ws.append([])
+    for linha in cabecalho("antigo"):
+        ws.append(linha)
     ws.append([
         "160329", "BCMS", "23/10/2026", "COMPRASNET", "160329000012026NE000330",
         "21219926000142", "CONSTRUTORA TESTE LTDA", 5000.0, "339039", "SERVICOS",

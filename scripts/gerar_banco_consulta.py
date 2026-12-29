@@ -39,6 +39,12 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
 PROJETO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from leitor_tg import LayoutTGError, ler_linhas, parece_html  # noqa: E402
+
 REPO_ROOT = PROJETO_ROOT.parent
 DEFAULT_ENV_PATH = PROJETO_ROOT / ".env"
 DEFAULT_ACERVO = REPO_ROOT / "Acervo-Empenhos-BCMS-2026"
@@ -744,50 +750,38 @@ def avaliar_certidoes_para_ne(certs_cnpj: list[dict], data_emissao_ne_iso: str) 
 # --------------------------------------------------------------------------
 # Histórico do Tesouro Gerencial (TG)
 # --------------------------------------------------------------------------
+COLUNAS_TG_OBRIGATORIAS = (
+    "ug", "emissao", "ne", "favorecido_doc", "favorecido_nome", "valor", "nd", "pi", "descricao",
+    "item_seq", "item_desc", "item_valor", "op_valor", "op_nome", "status_assinatura",
+)
+
+
 def _parse_tg_rows_into_map(rows_iter, exercicio: int, is_xlsx: bool) -> dict[str, dict]:
-    """Agrega linhas do relatório EMPENHO (CSV ou XLSX do TG) por chave 'UG:ANO_NE'."""
+    """Agrega linhas do relatório EMPENHO (CSV ou XLSX do TG) por chave 'UG:ANO_NE'.
+
+    Levanta LayoutTGError se faltar coluna obrigatória.
+    """
     out: dict[str, dict] = {}
-    cur_ug = cur_em = cur_sis = cur_ne = cur_doc = cur_nome = ""
     re_ne_ex = re.compile(rf"({exercicio}NE\d{{6}})", re.I)
 
-    for idx, row in enumerate(rows_iter):
-        if idx < 5 or not row:
-            continue
-        c0 = str(row[0] or "").strip() if len(row) > 0 else ""
-        if c0:
-            cur_ug = c0
-        if cur_ug == "Total":
-            continue
-        if len(row) > 2 and row[2] is not None and str(row[2]).strip():
-            v2 = row[2]
-            cur_em = v2.strftime("%d/%m/%Y") if hasattr(v2, "strftime") else str(v2).strip()
-        if len(row) > 3 and row[3] is not None and str(row[3]).strip():
-            cur_sis = str(row[3]).strip()
-        if len(row) > 4 and row[4] is not None and str(row[4]).strip():
-            cur_ne = str(row[4]).strip()
-        if len(row) > 5 and row[5] is not None and str(row[5]).strip():
-            cur_doc = str(row[5]).strip()
-        if len(row) > 6 and row[6] is not None and str(row[6]).strip():
-            cur_nome = str(row[6]).strip()
-
-        if cur_ug not in UGS_BCMS or not cur_ne:
-            continue
-        m_ne = re_ne_ex.search(cur_ne)
-        if not m_ne:
+    for linha in ler_linhas(rows_iter, COLUNAS_TG_OBRIGATORIAS):
+        ug = linha.texto("ug")
+        m_ne = re_ne_ex.search(linha.texto("ne"))
+        if ug not in UGS_BCMS or not m_ne:
             continue
         ne_chave = m_ne.group(1).upper()
-        uid = f"{cur_ug}:{ne_chave}"
+        uid = f"{ug}:{ne_chave}"
 
         if uid not in out:
             out[uid] = {
-                "ug": cur_ug,
+                "ug": ug,
                 "chave": ne_chave,
                 "numero": int(ne_chave[-6:]),
                 "ano": exercicio,
-                "data_emissao": cur_em,
-                "sistema_origem": cur_sis,
-                "favorecido_codigo": cur_doc,
-                "favorecido_nome": cur_nome,
+                "data_emissao": linha.texto("emissao"),
+                "sistema_origem": linha.texto("sistema"),
+                "favorecido_codigo": linha.texto("favorecido_doc"),
+                "favorecido_nome": linha.texto("favorecido_nome"),
                 "valor_atual_c": 0,
                 "nd": "",
                 "nd_desc": "",
@@ -801,40 +795,23 @@ def _parse_tg_rows_into_map(rows_iter, exercicio: int, is_xlsx: bool) -> dict[st
             }
 
         rec = out[uid]
-        if len(row) > 7 and row[7] is not None and str(row[7]).strip():
-            rec["valor_atual_c"] += to_centavos(row[7])
-        if len(row) > 8 and row[8] and not rec["nd"]:
-            rec["nd"] = str(row[8]).strip()
-        if len(row) > 9 and row[9] and not rec["nd_desc"]:
-            rec["nd_desc"] = str(row[9]).strip()
-        if len(row) > 10 and row[10] and not rec["pi"]:
-            rec["pi"] = str(row[10]).strip()
-        if len(row) > 11 and row[11] and not rec["pi_desc"]:
-            rec["pi_desc"] = str(row[11]).strip()
-        if len(row) > 19 and row[19] and not rec["tipo_empenho"]:
-            rec["tipo_empenho"] = normalizar_tipo_empenho(row[19])
-        elif len(row) > 18 and row[18] and not rec["tipo_empenho"]:
-            rec["tipo_empenho"] = normalizar_tipo_empenho(row[18])
-        if len(row) > 20 and row[20] and not rec["descricao"]:
-            rec["descricao"] = str(row[20]).strip()
-        if len(row) > 22 and row[22] and str(row[22]).strip():
-            rec["status_tg_assinatura"] = str(row[22]).strip().upper()
+        if linha.nova_ne:  # "NE - Valor" é da NE inteira, não de cada linha
+            rec["valor_atual_c"] += linha.centavos("valor")
+        for campo in ("nd", "nd_desc", "pi", "pi_desc", "descricao"):
+            rec[campo] = rec[campo] or linha.texto(campo)
+        rec["tipo_empenho"] = rec["tipo_empenho"] or normalizar_tipo_empenho(
+            linha.texto("tipo_nome") or linha.texto("tipo_codigo")
+        )
+        if linha.texto("status_assinatura"):
+            rec["status_tg_assinatura"] = linha.texto("status_assinatura").upper()
 
-        item_seq_raw = row[12] if len(row) > 12 else None
-        item_desc = str(row[13] or "").strip() if len(row) > 13 else ""
-        op_val_c = to_centavos(row[16]) if len(row) > 16 else 0
-        op_nome = str(row[17] or "").strip() if len(row) > 17 else ""
-
-        seq_num = None
-        if item_seq_raw is not None and str(item_seq_raw).strip():
-            try:
-                seq_num = int(float(str(item_seq_raw).replace(",", ".")))
-            except ValueError:
-                seq_num = None
-        if seq_num is not None:
-            rec["_last_seq"] = seq_num
-        else:
-            seq_num = rec.get("_last_seq")
+        item_desc = linha.texto("item_desc")
+        op_nome = linha.texto("op_nome")
+        op_val_c = linha.centavos("op_valor") if op_nome else 0
+        try:
+            seq_num = int(linha.texto("item_seq"))
+        except ValueError:
+            seq_num = None
 
         if seq_num is not None and (item_desc or op_nome):
             it_obj = rec["_itens_map"].get(seq_num)
@@ -845,7 +822,7 @@ def _parse_tg_rows_into_map(rows_iter, exercicio: int, is_xlsx: bool) -> dict[st
                     "subelemento_nome": "",
                     "item_compra": None,
                     "descricao": item_desc,
-                    "valor_item_c": to_centavos(row[15]) if len(row) > 15 else 0,
+                    "valor_item_c": linha.centavos("item_valor"),
                     "valor_liquido_c": 0,
                     "operacoes": [],
                 }
@@ -856,7 +833,7 @@ def _parse_tg_rows_into_map(rows_iter, exercicio: int, is_xlsx: bool) -> dict[st
                 it_obj["valor_liquido_c"] += sinal * op_val_c
                 it_obj["operacoes"].append(
                     {
-                        "data": cur_em,
+                        "data": linha.texto("emissao"),
                         "operacao": op_nome.title(),
                         "quantidade": "",
                         "valor_unitario": "",
@@ -866,7 +843,6 @@ def _parse_tg_rows_into_map(rows_iter, exercicio: int, is_xlsx: bool) -> dict[st
 
     for rec in out.values():
         rec.pop("_itens_map", None)
-        rec.pop("_last_seq", None)
         if is_xlsx:
             rec["fonte_tg"] = "EMPENHO.xlsx"
         else:
@@ -883,34 +859,68 @@ def carregar_historico_tg(acervo_dir: Path, exercicio: int, usar_tg_online: bool
     if not tg_url and exercicio == 2026:
         tg_url = TG_LIVE_CSV_URL_PADRAO_2026
 
+    motivo = ""
     if usar_tg_online and tg_url:
+        csv_text = ""
         try:
             req = urllib.request.Request(tg_url, headers={"User-Agent": "BCMS-Consulta-Acervo/1.2"})
             with urllib.request.urlopen(req, timeout=12) as resp:
                 csv_text = resp.read().decode("utf-8", errors="replace")
-            tg_map = _parse_tg_rows_into_map(csv.reader(io.StringIO(csv_text)), exercicio, is_xlsx=False)
+            if parece_html(csv_text):
+                raise RuntimeError("o Google devolveu uma página HTML no lugar do CSV")
         except Exception as exc:
-            print(f"[Aviso] Falha ao consultar TG ao vivo ({exc}); usando EMPENHO.xlsx se disponível.")
+            motivo = f"falha ao consultar o TG ao vivo ({exc})"
+        else:
+            # LayoutTGError sobe de propósito: layout desconhecido não pode virar banco com dado velho.
+            tg_map = _parse_tg_rows_into_map(csv.reader(io.StringIO(csv_text)), exercicio, is_xlsx=False)
+            if not tg_map:
+                motivo = f"o TG ao vivo não trouxe nenhuma NE do BCMS em {exercicio}"
 
     xlsx_path = acervo_dir / "EMPENHO.xlsx"
     if xlsx_path.is_file():
+        posicao = datetime.fromtimestamp(xlsx_path.stat().st_mtime).strftime("%d/%m/%Y %H:%M")
+        xlsx_map: dict[str, dict] = {}
         try:
             import openpyxl
             wb = openpyxl.load_workbook(xlsx_path, data_only=True, read_only=True)
-            ws = wb.active
-            xlsx_map = _parse_tg_rows_into_map(ws.iter_rows(values_only=True), exercicio, is_xlsx=True)
-            wb.close()
-            if not tg_map or len(xlsx_map) > len(tg_map):
-                for uid, rec in tg_map.items():
-                    xlsx_map.setdefault(uid, rec)
-                tg_map = xlsx_map
-            else:
-                for uid, rec in xlsx_map.items():
-                    tg_map.setdefault(uid, rec)
+            try:
+                xlsx_map = _parse_tg_rows_into_map(wb.active.iter_rows(values_only=True), exercicio, is_xlsx=True)
+            finally:
+                wb.close()
+        except LayoutTGError as exc:
+            if not tg_map:
+                raise
+            _avisar_tg(f"{xlsx_path.name} local ignorado: {exc}")
         except Exception as exc:
-            print(f"[Aviso] Falha ao ler {xlsx_path.name}: {exc}")
+            _avisar_tg(f"falha ao ler {xlsx_path.name}: {exc}")
+        if tg_map and len(xlsx_map) > len(tg_map):
+            motivo = f"o TG ao vivo veio com {len(tg_map)} NEs, menos que as {len(xlsx_map)} do arquivo local"
+        if motivo:
+            _avisar_tg(
+                f"{motivo}.\nUsando o {xlsx_path.name} local, de {posicao}: "
+                "valores, assinaturas e NEs posteriores a essa data NÃO aparecem."
+                if xlsx_map
+                else f"{motivo} e o {xlsx_path.name} local não tem NE aproveitável. O banco sai sem os dados do TG."
+            )
+        # A fonte principal vence; a outra só acrescenta NE que falta nela.
+        principal, reserva = (xlsx_map, tg_map) if motivo or not tg_map else (tg_map, xlsx_map)
+        so_na_reserva = [uid for uid in reserva if uid not in principal]
+        if so_na_reserva and not motivo:
+            _avisar_tg(
+                f"{len(so_na_reserva)} NE(s) só existem no {xlsx_path.name} local ({posicao}), "
+                f"não no TG ao vivo: {', '.join(sorted(so_na_reserva))}."
+            )
+        tg_map = {**principal, **{uid: reserva[uid] for uid in so_na_reserva}}
+    elif motivo:
+        _avisar_tg(f"{motivo} e não há {xlsx_path.name} em {acervo_dir}. O banco sai sem os dados do TG.")
 
     return tg_map
+
+
+def _avisar_tg(mensagem: str) -> None:
+    """Aviso que não se perde no meio do log do gerador."""
+    faixa = "!" * 78
+    print(f"\n{faixa}\n[ATENÇÃO] Tesouro Gerencial: {mensagem}\n{faixa}\n", flush=True)
 
 
 def _extrair_assinatura_od_pdf(pdf_path: Path) -> tuple[str, str]:
